@@ -1,0 +1,61 @@
+# Git / VCS
+.git
+.gitignore
+.gitattributes
+
+# Cursor / editor
+.cursor
+.cursorignore
+.cursorindexingignore
+.idea
+.vscode
+*.swp
+*.swo
+.DS_Store
+
+# Docs & agent scratch (not needed in runtime image)
+docs/
+.scratch/
+AGENTS.md
+CONTEXT.md
+CONTEXT-MAP.md
+*.md
+!README.md
+
+# Secrets — never bake into image layers
+.env
+.env.*
+!.env.example
+secrets/
+**/secrets/
+*.pem
+*.key
+credentials.json
+kubeconfig
+kubeconfig.*
+
+# Go build artifacts & local workspace (deps fetched in image)
+/bin/
+/dist/
+vendor/
+go.work
+go.work.sum
+*.exe
+*.test
+*.out
+*.cover
+coverage/
+*.prof
+*.pprof
+*.log
+logs/
+tmp/
+temp/
+.cache/
+data/
+
+# Local Compose / Helm overrides
+docker-compose.override.yml
+compose.override.yml
+*.tgz
+.helm/

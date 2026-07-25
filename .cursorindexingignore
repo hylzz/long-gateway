@@ -1,0 +1,10 @@
+# Indexing-only exclusions (AI can still @-mention these).
+# Keep secrets in .cursorignore instead.
+
+coverage/
+*.cover
+*.out
+*.prof
+*.pprof
+*.tgz
+charts/**/charts/

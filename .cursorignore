@@ -1,0 +1,28 @@
+# Block AI access to secrets (gitignore alone only affects indexing).
+.env
+.env.*
+!.env.example
+!.env.*.example
+*.pem
+*.key
+credentials.json
+secrets/
+**/secrets/
+
+# Heavy / generated Go trees.
+/bin/
+/dist/
+vendor/
+coverage/
+*.out
+*.prof
+*.pprof
+data/
+*.tgz
+*.sql.gz
+*.dump
+*.log
+logs/
+tmp/
+temp/
+.cache/

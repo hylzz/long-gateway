@@ -1,0 +1,80 @@
+# --- Secrets & local env ---
+.env
+.env.*
+!.env.example
+!.env.*.example
+*.pem
+*.key
+!*.pub
+credentials.json
+secrets/
+**/secrets/
+
+# --- OS ---
+.DS_Store
+Thumbs.db
+Desktop.ini
+*~
+
+# --- Editors / IDEs ---
+.idea/
+*.iml
+.vscode/*
+!.vscode/extensions.json
+!.vscode/settings.json.example
+*.swp
+*.swo
+
+# --- Go binaries & build ---
+/bin/
+/dist/
+*.exe
+*.exe~
+*.dll
+*.so
+*.dylib
+*.test
+
+# --- Go test / coverage / profiles ---
+*.out
+*.cover
+coverage/
+coverage.html
+cover.html
+*.prof
+*.pprof
+cpu.out
+mem.out
+
+# --- Go modules / workspace (local) ---
+vendor/
+go.work
+go.work.sum
+
+# --- Logs & temp (incl. air hot-reload) ---
+*.log
+logs/
+tmp/
+temp/
+.cache/
+
+# --- Docker / Compose local overrides ---
+docker-compose.override.yml
+compose.override.yml
+
+# --- Helm / Kubernetes local ---
+charts/**/charts/
+*.tgz
+.helm/
+kubeconfig
+kubeconfig.*
+
+# --- Local data volumes / dumps ---
+data/
+*.sql.gz
+*.dump
+
+# --- Misc tooling ---
+.direnv/
+.terraform/
+*.tfstate*
