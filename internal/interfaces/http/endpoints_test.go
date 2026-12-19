@@ -158,7 +158,7 @@ func TestConfigLoadFromYAML(t *testing.T) {
 system:
   addr: ":9999"
   use-redis: false
-  use-mongo: false
+  use-postgres: false
 app:
   node: "node-x"
   app-id: "lgw"

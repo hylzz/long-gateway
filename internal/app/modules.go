@@ -4,16 +4,16 @@ package app
 import (
 	"context"
 
+	"github.com/jackc/pgx/v5/pgxpool"
 	goredis "github.com/redis/go-redis/v9"
-	"go.mongodb.org/mongo-driver/mongo"
 	"go.uber.org/fx"
 	"go.uber.org/zap"
 
 	"github.com/hylzz/long-gateway/config"
-	configloader "github.com/hylzz/long-gateway/internal/infrastructure/config"
 	"github.com/hylzz/long-gateway/internal/infrastructure/cache/redis"
+	configloader "github.com/hylzz/long-gateway/internal/infrastructure/config"
 	"github.com/hylzz/long-gateway/internal/infrastructure/logger"
-	mongoinfra "github.com/hylzz/long-gateway/internal/infrastructure/persistence/mongo"
+	pginfra "github.com/hylzz/long-gateway/internal/infrastructure/persistence/postgres"
 	"github.com/hylzz/long-gateway/internal/infrastructure/server"
 	"github.com/hylzz/long-gateway/internal/interfaces/http"
 )
@@ -39,20 +39,21 @@ var LoggerModule = fx.Module("logger",
 	}),
 )
 
-// MongoModule provides the mongo client.
-var MongoModule = fx.Module("mongo",
-	fx.Provide(func(lc fx.Lifecycle, cfg *config.Server, log *zap.Logger) (*mongo.Client, error) {
-		client, err := mongoinfra.New(context.Background(), cfg)
+// PostgresModule provides the postgres connection pool.
+var PostgresModule = fx.Module("postgres",
+	fx.Provide(func(lc fx.Lifecycle, cfg *config.Server, log *zap.Logger) (*pgxpool.Pool, error) {
+		pool, err := pginfra.New(context.Background(), cfg)
 		if err != nil {
 			return nil, err
 		}
 		lc.Append(fx.Hook{
 			OnStop: func(ctx context.Context) error {
-				log.Info("closing mongo connection")
-				return mongoinfra.Disconnect(ctx, client)
+				log.Info("closing postgres connection")
+				pginfra.Close(pool)
+				return nil
 			},
 		})
-		return client, nil
+		return pool, nil
 	}),
 )
 
@@ -83,7 +84,7 @@ var HTTPModule = fx.Module("http",
 var Modules = fx.Options(
 	ConfigModule,
 	LoggerModule,
-	MongoModule,
+	PostgresModule,
 	RedisModule,
 	HTTPModule,
 )

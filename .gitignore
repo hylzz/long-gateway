@@ -81,3 +81,5 @@ data/
 
 handoff-docs/
 .cursor/
+docs/agents/
+.scratch/

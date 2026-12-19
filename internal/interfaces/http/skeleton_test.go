@@ -18,7 +18,7 @@ import (
 )
 
 // startTestServer boots a real gin engine on an ephemeral port using a config
-// tuned for tests (redis + mongo disabled). It returns the base URL and a
+// tuned for tests (redis + postgres disabled). It returns the base URL and a
 // shutdown function.
 func startTestServer(t *testing.T, cfg *config.Server) (baseURL string, shutdown func()) {
 	t.Helper()
@@ -56,10 +56,10 @@ func startTestServer(t *testing.T, cfg *config.Server) (baseURL string, shutdown
 	}
 }
 
-// testConfig returns a minimal config with redis/mongo disabled.
+// testConfig returns a minimal config with redis/postgres disabled.
 func testConfig() *config.Server {
 	return &config.Server{
-		System: config.System{Addr: "127.0.0.1:0", UseRedis: false, UseMongo: false},
+		System: config.System{Addr: "127.0.0.1:0", UseRedis: false, UsePostgres: false},
 		App:    config.App{Node: "test", AppID: "long-gateway", Env: "test"},
 		Zap: config.Zap{
 			Level:        "info",

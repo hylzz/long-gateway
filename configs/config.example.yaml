@@ -2,7 +2,7 @@ system:
   addr: ":8888"
   router-prefix: ""
   use-redis: false
-  use-mongo: false
+  use-postgres: false
   read-timeout: 15
   write-timeout: 60
 
@@ -35,18 +35,16 @@ redis:
   useCluster: false
   clusterAddrs: []
 
-mongo:
+postgres:
+  host: "127.0.0.1"
+  port: "5432"
   database: "long_gateway"
-  username: ""
-  password: ""
-  auth-source: "admin"
-  min-pool-size: 4
-  max-pool-size: 64
-  socket-timeout-ms: 30000
+  username: "long_gateway"
+  password: "long_gateway"
+  ssl-mode: "disable"
+  max-conns: 16
+  min-conns: 2
   connect-timeout-ms: 5000
-  hosts:
-    - host: "127.0.0.1"
-      port: "27017"
 
 cors:
   mode: "allow-all"

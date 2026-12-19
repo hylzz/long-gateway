@@ -1,4 +1,4 @@
-.PHONY: run test lint build fmt vet docker-up docker-down
+.PHONY: run test lint build fmt vet db-init
 
 run:
 	go run ./cmd/gateway
@@ -18,8 +18,5 @@ fmt:
 build:
 	go build -o bin/gateway ./cmd/gateway
 
-docker-up:
-	docker compose up -d
-
-docker-down:
-	docker compose down
+db-init:
+	bash scripts/postgres/init.sh

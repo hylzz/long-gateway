@@ -11,7 +11,7 @@ long-gateway 需要同时承载数据面（高 QPS 代理）与控制面（Admin
 
 采用 DDD 四层架构（Interface / Application / Domain / Infrastructure），对齐 `/ddd-go-architecture` skill：
 
-- **Domain 层零框架依赖**：不 import gin/mongo/redis，只依赖 Go 标准库与自身领域代码。
+- **Domain 层零框架依赖**：不 import gin/pgx/redis，只依赖 Go 标准库与自身领域代码。
 - **依赖倒置**：Repository 接口在 Domain 层定义，Infrastructure 层实现。
 - **Application 薄层**：只编排（取-调-存-发），业务 if/else 属于 Domain。
 - **Interface 层协议转换**：handler 只做 DTO 转换、校验、统一响应封装。
