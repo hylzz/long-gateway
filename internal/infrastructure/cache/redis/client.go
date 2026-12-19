@@ -1,43 +1,35 @@
 package redis
 
 import (
-	"context"
-	"fmt"
-
 	"github.com/redis/go-redis/v9"
 
 	"github.com/hylzz/long-gateway/config"
 )
 
-// New returns a redis client (single-node or cluster) or nil when redis is disabled.
-func New(ctx context.Context, cfg *config.Server) (redis.Cmdable, error) {
+// New 创建单机或集群客户端但不验证连接；调用方负责 Ping 和 Close。
+// Redis 关闭时返回 nil。
+func New(cfg *config.Server) redis.Cmdable {
 	if !cfg.System.UseRedis {
-		return nil, nil
+		return nil
 	}
 	if cfg.Redis.UseCluster {
 		c := redis.NewClusterClient(&redis.ClusterOptions{
-			Addrs:    cfg.Redis.ClusterAddrs,
-			Password: cfg.Redis.Password,
+			Addrs:                 cfg.Redis.ClusterAddrs,
+			Password:              cfg.Redis.Password,
+			ContextTimeoutEnabled: true,
 		})
-		if err := c.Ping(ctx).Err(); err != nil {
-			_ = c.Close()
-			return nil, fmt.Errorf("failed to ping redis cluster: %w", err)
-		}
-		return c, nil
+		return c
 	}
 	c := redis.NewClient(&redis.Options{
-		Addr:     cfg.Redis.Addr,
-		Password: cfg.Redis.Password,
-		DB:       cfg.Redis.DB,
+		Addr:                  cfg.Redis.Addr,
+		Password:              cfg.Redis.Password,
+		DB:                    cfg.Redis.DB,
+		ContextTimeoutEnabled: true,
 	})
-	if err := c.Ping(ctx).Err(); err != nil {
-		_ = c.Close()
-		return nil, fmt.Errorf("failed to ping redis: %w", err)
-	}
-	return c, nil
+	return c
 }
 
-// Close closes the redis client. Safe to call on a nil client.
+// Close 关闭 Redis 客户端，允许传入 nil。
 func Close(c redis.Cmdable) error {
 	if c == nil {
 		return nil

@@ -1,8 +1,8 @@
 package main
 
 import (
+	"flag"
 	"fmt"
-	"net/http"
 	"os"
 
 	"go.uber.org/fx"
@@ -11,9 +11,11 @@ import (
 )
 
 func main() {
+	configPath := flag.String("c", "", "configuration file path")
+	flag.Parse()
 	a := fx.New(
 		app.Modules,
-		fx.Invoke(func(*http.Server) {}),
+		fx.Supply(*configPath),
 	)
 	if err := a.Err(); err != nil {
 		fmt.Fprintf(os.Stderr, "failed to start: %v\n", err)

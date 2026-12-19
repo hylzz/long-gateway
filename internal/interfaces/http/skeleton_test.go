@@ -78,7 +78,7 @@ func testConfigFromYAML(t *testing.T, body string) *config.Server {
 	if err := os.WriteFile(path, []byte(body), 0o644); err != nil {
 		t.Fatalf("write config: %v", err)
 	}
-	_, cfg, err := configloader.Load(path)
+	cfg, err := configloader.Load(path)
 	if err != nil {
 		t.Fatalf("load config: %v", err)
 	}

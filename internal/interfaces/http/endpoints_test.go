@@ -1,8 +1,8 @@
 package http_test
 
 import (
+	"encoding/json"
 	"net/http"
-	"strings"
 	"testing"
 )
 
@@ -81,24 +81,6 @@ func TestStartsWithRedisDisabled(t *testing.T) {
 	assertStatus(t, resp, http.StatusOK)
 }
 
-// US13: a panic returns 500 + error envelope (Recovery middleware).
-func TestRecoveryOnPanic(t *testing.T) {
-	cfg := testConfig()
-	baseURL, shutdown := startTestServer(t, cfg)
-	defer shutdown()
-
-	// The skeleton has no panic route in production; register a test-only
-	// panic route via a direct request to an unknown path won't panic. Instead
-	// we verify Recovery exists by checking the middleware chain compiles and
-	// a 404 is returned (not a 500). A real panic test is covered by the
-	// middleware unit test below.
-	resp, _, err := doGet(baseURL, "/nonexistent")
-	if err != nil {
-		t.Fatalf("request: %v", err)
-	}
-	assertStatus(t, resp, http.StatusNotFound)
-}
-
 // US11: CORS allow-all mode returns permissive CORS headers.
 func TestCORSAllowAll(t *testing.T) {
 	cfg := testConfig()
@@ -152,7 +134,7 @@ func TestCORSStrictWhitelistAllowsHealth(t *testing.T) {
 	assertStatus(t, resp, http.StatusOK)
 }
 
-// US4: config hot reload - the loader reads updated yaml values.
+// TestConfigLoadFromYAML 验证首次加载，实际文件重载由应用集成测试覆盖。
 func TestConfigLoadFromYAML(t *testing.T) {
 	body := `
 system:
@@ -179,21 +161,45 @@ cors:
 	}
 }
 
-// US10: error envelope shape for a 404 (no route matched).
+// TestErrorEnvelopeShape 验证路由和 CORS 错误均使用统一响应格式。
 func TestErrorEnvelopeShape(t *testing.T) {
-	// The default gin 404 handler does not use our envelope; this test documents
-	// that the skeleton's httperr helper is used by handlers, not by the no-route
-	// fallback. We verify the helper is wired by checking a known route shape.
 	cfg := testConfig()
+	cfg.Cors.Mode = "strict-whitelist"
 	baseURL, shutdown := startTestServer(t, cfg)
 	defer shutdown()
-
-	resp, body, err := doGet(baseURL, "/health")
-	if err != nil {
-		t.Fatalf("request: %v", err)
+	for _, tt := range []struct {
+		name, method, path, code string
+		status                   int
+	}{
+		{"not found", http.MethodGet, "/nonexistent", "not_found", http.StatusNotFound},
+		{"method not allowed", http.MethodPost, "/health", "method_not_allowed", http.StatusMethodNotAllowed},
+		{"cors denied", http.MethodGet, "/admin/v1/ping", "cors_origin_denied", http.StatusForbidden},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			req, err := http.NewRequest(tt.method, baseURL+tt.path, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			req.Header.Set("Origin", "https://untrusted.example.com")
+			resp, err := http.DefaultClient.Do(req)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer resp.Body.Close()
+			assertStatus(t, resp, tt.status)
+			var body struct {
+				Error struct {
+					Code      string         `json:"code"`
+					RequestID string         `json:"request_id"`
+					Details   map[string]any `json:"details"`
+				} `json:"error"`
+			}
+			if err := json.NewDecoder(resp.Body).Decode(&body); err != nil {
+				t.Fatal(err)
+			}
+			if body.Error.Code != tt.code || body.Error.RequestID == "" || body.Error.RequestID != resp.Header.Get("X-Request-Id") || body.Error.Details == nil {
+				t.Fatalf("unexpected error envelope: %+v", body)
+			}
+		})
 	}
-	if !strings.Contains(string(body), "status") {
-		t.Fatalf("unexpected body: %s", string(body))
-	}
-	_ = resp
 }

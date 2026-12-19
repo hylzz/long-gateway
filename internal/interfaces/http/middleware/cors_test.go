@@ -3,6 +3,7 @@ package middleware
 import (
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 
 	"github.com/gin-gonic/gin"
@@ -12,7 +13,7 @@ import (
 func TestCORSAllowAllSetsHeaders(t *testing.T) {
 	gin.SetMode(gin.TestMode)
 	r := gin.New()
-	r.Use(CORS(&config.CORS{Mode: "allow-all"}))
+	r.Use(staticCORS(&config.CORS{Mode: "allow-all"}))
 	r.GET("/x", func(c *gin.Context) { c.Status(http.StatusOK) })
 
 	w := httptest.NewRecorder()
@@ -23,12 +24,18 @@ func TestCORSAllowAllSetsHeaders(t *testing.T) {
 	if got := w.Header().Get("Access-Control-Allow-Origin"); got != "https://app.example.com" {
 		t.Fatalf("allow-origin: got %q, want %q", got, "https://app.example.com")
 	}
+	if !strings.Contains(w.Header().Get("Access-Control-Allow-Methods"), http.MethodPatch) {
+		t.Fatal("allow-all preflight must support PATCH admin endpoints")
+	}
+	if w.Header().Get("Vary") != "Origin" {
+		t.Fatal("origin-specific responses must vary by Origin")
+	}
 }
 
 func TestCORSAllowAllOptions(t *testing.T) {
 	gin.SetMode(gin.TestMode)
 	r := gin.New()
-	r.Use(CORS(&config.CORS{Mode: "allow-all"}))
+	r.Use(staticCORS(&config.CORS{Mode: "allow-all"}))
 	r.GET("/x", func(c *gin.Context) {})
 
 	w := httptest.NewRecorder()
@@ -43,7 +50,7 @@ func TestCORSAllowAllOptions(t *testing.T) {
 func TestCORSStrictWhitelistForbidsUnknown(t *testing.T) {
 	gin.SetMode(gin.TestMode)
 	r := gin.New()
-	r.Use(CORS(&config.CORS{Mode: "strict-whitelist", Whitelist: []config.CORSWhitelist{
+	r.Use(staticCORS(&config.CORS{Mode: "strict-whitelist", Whitelist: []config.CORSWhitelist{
 		{AllowOrigin: "https://trusted.example.com"},
 	}}))
 	r.GET("/admin", func(c *gin.Context) { c.Status(http.StatusOK) })
@@ -61,7 +68,7 @@ func TestCORSStrictWhitelistForbidsUnknown(t *testing.T) {
 func TestCORSStrictWhitelistAllowsHealth(t *testing.T) {
 	gin.SetMode(gin.TestMode)
 	r := gin.New()
-	r.Use(CORS(&config.CORS{Mode: "strict-whitelist"}))
+	r.Use(staticCORS(&config.CORS{Mode: "strict-whitelist"}))
 	r.GET("/health", func(c *gin.Context) { c.Status(http.StatusOK) })
 
 	w := httptest.NewRecorder()
@@ -76,7 +83,7 @@ func TestCORSStrictWhitelistAllowsHealth(t *testing.T) {
 func TestCORSWhitelistAllowsKnownOrigin(t *testing.T) {
 	gin.SetMode(gin.TestMode)
 	r := gin.New()
-	r.Use(CORS(&config.CORS{Mode: "whitelist", Whitelist: []config.CORSWhitelist{
+	r.Use(staticCORS(&config.CORS{Mode: "whitelist", Whitelist: []config.CORSWhitelist{
 		{AllowOrigin: "https://trusted.example.com", AllowMethods: "GET", AllowHeaders: "Content-Type"},
 	}}))
 	r.GET("/x", func(c *gin.Context) { c.Status(http.StatusOK) })
@@ -92,4 +99,9 @@ func TestCORSWhitelistAllowsKnownOrigin(t *testing.T) {
 	if got := w.Header().Get("Access-Control-Allow-Origin"); got != "https://trusted.example.com" {
 		t.Fatalf("allow-origin: got %q, want %q", got, "https://trusted.example.com")
 	}
+}
+
+// staticCORS 为固定配置场景提供快照读取函数。
+func staticCORS(cfg *config.CORS) gin.HandlerFunc {
+	return CORS(func() config.CORS { return *cfg })
 }

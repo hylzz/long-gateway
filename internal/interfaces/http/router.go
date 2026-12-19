@@ -4,43 +4,60 @@ import (
 	"github.com/gin-gonic/gin"
 	"go.uber.org/fx"
 	"go.uber.org/zap"
+	"net/http"
 
 	"github.com/hylzz/long-gateway/config"
 	"github.com/hylzz/long-gateway/internal/interfaces/http/handler"
+	"github.com/hylzz/long-gateway/internal/interfaces/http/httperr"
 	"github.com/hylzz/long-gateway/internal/interfaces/http/middleware"
 )
 
-// RouterParams bundles router dependencies injected by fx.
+// RouterParams 声明路由依赖；CORSConfig 返回只读快照，省略时使用启动配置。
 type RouterParams struct {
 	fx.In
 
-	Config *config.Server
-	Logger *zap.Logger
+	Config     *config.Server     // 只读启动配置，运行期间不原地修改。
+	Logger     *zap.Logger        // 请求日志与异常日志的输出器。
+	CORSConfig func() config.CORS `optional:"true"` // 返回当前只读 CORS 快照；允许省略。
 }
 
-// NewRouter builds the gin engine with global middleware and the data/control
-// plane route groups mounted.
+// NewRouter 装配数据面、控制面路由及统一错误响应。
 func NewRouter(p RouterParams) *gin.Engine {
 	gin.SetMode(gin.ReleaseMode)
 	r := gin.New()
 	r.Use(middleware.RequestMeta())
 	r.Use(middleware.Recovery(p.Logger))
 	r.Use(middleware.AccessLog(p.Logger))
+	r.HandleMethodNotAllowed = true
+	r.NoRoute(func(c *gin.Context) {
+		httperr.Respond(c, http.StatusNotFound, httperr.Error{
+			Code: "not_found", Message: "route not found", Type: "request_error",
+		})
+	})
+	r.NoMethod(func(c *gin.Context) {
+		httperr.Respond(c, http.StatusMethodNotAllowed, httperr.Error{
+			Code: "method_not_allowed", Message: "method not allowed", Type: "request_error",
+		})
+	})
 
-	// Data plane: /v1/*
+	// 数据面按前缀分组，后续单独挂载 Key 鉴权。
 	v1 := r.Group("/v1")
 	{
 		v1.GET("/health", handler.Health)
 	}
 
-	// Control plane: /admin/v1/*
+	// 控制面只读取当前请求对应的配置快照，不修改共享配置。
+	corsConfig := p.CORSConfig
+	if corsConfig == nil {
+		corsConfig = func() config.CORS { return p.Config.Cors }
+	}
 	admin := r.Group("/admin/v1")
-	admin.Use(middleware.CORS(&p.Config.Cors))
+	admin.Use(middleware.CORS(corsConfig))
 	{
 		admin.GET("/ping", handler.Ping)
 	}
 
-	// Top-level /health mirror for K8s liveness without /v1 prefix.
+	// 顶层健康检查供探针调用，不受控制面 CORS 策略限制。
 	r.GET("/health", handler.Health)
 
 	return r

@@ -1,8 +1,12 @@
-// Package app wires the fx modules of each layer into the application graph.
+// Package app 通过 Fx 装配各层依赖并管理基础设施生命周期。
 package app
 
 import (
 	"context"
+	"fmt"
+	"net/http"
+	"sync/atomic"
+	"time"
 
 	"github.com/jackc/pgx/v5/pgxpool"
 	goredis "github.com/redis/go-redis/v9"
@@ -15,31 +19,63 @@ import (
 	"github.com/hylzz/long-gateway/internal/infrastructure/logger"
 	pginfra "github.com/hylzz/long-gateway/internal/infrastructure/persistence/postgres"
 	"github.com/hylzz/long-gateway/internal/infrastructure/server"
-	"github.com/hylzz/long-gateway/internal/interfaces/http"
+	httpiface "github.com/hylzz/long-gateway/internal/interfaces/http"
 )
 
-// ConfigModule provides the loaded config.
+const dependencyPingTimeout = 10 * time.Second
+
+// loadedConfig 分离只读启动配置和按请求读取的最新配置，禁止原地修改快照。
+type loadedConfig struct {
+	path    string                        // 启动时选定的配置文件路径，后续不重新选择。
+	initial *config.Server                // 基础设施使用的启动快照，修改需要重启。
+	current atomic.Pointer[config.Server] // 原子发布最新合法快照，目前仅 CORS 消费。
+}
+
+// ConfigModule 提供启动配置和按请求读取的 CORS 快照。
 var ConfigModule = fx.Module("config",
-	fx.Provide(LoadConfig),
+	fx.Provide(loadConfig),
+	fx.Provide(func(c *loadedConfig) *config.Server { return c.initial }),
+	fx.Provide(func(c *loadedConfig) func() config.CORS {
+		return func() config.CORS { return c.current.Load().Cors }
+	}),
 )
 
-// LoadConfig reads config from path (empty uses default resolution).
-func LoadConfig() (*config.Server, error) {
-	_, cfg, err := configloader.Load("")
+func loadConfig(path string) (*loadedConfig, error) {
+	path = configloader.ResolvePath(path)
+	cfg, err := configloader.Load(path)
 	if err != nil {
 		return nil, err
 	}
-	return cfg, nil
+	loaded := &loadedConfig{path: path, initial: cfg}
+	loaded.current.Store(cfg)
+	return loaded, nil
 }
 
-// LoggerModule provides the zap logger.
+func registerConfigWatcher(lc fx.Lifecycle, cfg *loadedConfig, log *zap.Logger) {
+	var closeWatch func() error
+	lc.Append(fx.Hook{
+		OnStart: func(ctx context.Context) error {
+			var err error
+			closeWatch, err = configloader.Watch(cfg.path, func(fresh *config.Server) {
+				cfg.current.Store(fresh)
+			}, func(error) {
+				// 解析错误可能包含配置原文，避免把密码等敏感值写入日志。
+				log.Warn("config reload failed; keeping previous CORS configuration")
+			})
+			return err
+		},
+		OnStop: func(ctx context.Context) error { return closeWatch() },
+	})
+}
+
+// LoggerModule 提供结构化日志。
 var LoggerModule = fx.Module("logger",
 	fx.Provide(func(cfg *config.Server) (*zap.Logger, error) {
 		return logger.New(cfg)
 	}),
 )
 
-// PostgresModule provides the postgres connection pool.
+// PostgresModule 提供连接池，在启动阶段验证连接，在停止阶段释放资源。
 var PostgresModule = fx.Module("postgres",
 	fx.Provide(func(lc fx.Lifecycle, cfg *config.Server, log *zap.Logger) (*pgxpool.Pool, error) {
 		pool, err := pginfra.New(context.Background(), cfg)
@@ -47,6 +83,18 @@ var PostgresModule = fx.Module("postgres",
 			return nil, err
 		}
 		lc.Append(fx.Hook{
+			OnStart: func(ctx context.Context) error {
+				if pool == nil {
+					return nil
+				}
+				pingCtx, cancel := context.WithTimeout(ctx, dependencyPingTimeout)
+				defer cancel()
+				if err := pool.Ping(pingCtx); err != nil {
+					pool.Close()
+					return fmt.Errorf("ping postgres: %w", err)
+				}
+				return nil
+			},
 			OnStop: func(ctx context.Context) error {
 				log.Info("closing postgres connection")
 				pginfra.Close(pool)
@@ -57,34 +105,48 @@ var PostgresModule = fx.Module("postgres",
 	}),
 )
 
-// RedisModule provides the redis client.
+// RedisModule 提供 Redis 客户端，启用时必须在 HTTP 服务启动前完成连接验证。
 var RedisModule = fx.Module("redis",
-	fx.Provide(func(lc fx.Lifecycle, cfg *config.Server, log *zap.Logger) (goredis.Cmdable, error) {
-		c, err := redis.New(context.Background(), cfg)
-		if err != nil {
-			return nil, err
-		}
+	fx.Provide(func(lc fx.Lifecycle, cfg *config.Server, log *zap.Logger) goredis.Cmdable {
+		c := redis.New(cfg)
 		lc.Append(fx.Hook{
+			OnStart: func(ctx context.Context) error {
+				if c == nil {
+					return nil
+				}
+				pingCtx, cancel := context.WithTimeout(ctx, dependencyPingTimeout)
+				defer cancel()
+				if err := c.Ping(pingCtx).Err(); err != nil {
+					_ = redis.Close(c)
+					return fmt.Errorf("ping redis: %w", err)
+				}
+				return nil
+			},
 			OnStop: func(ctx context.Context) error {
 				log.Info("closing redis connection")
 				return redis.Close(c)
 			},
 		})
-		return c, nil
+		return c
 	}),
 )
 
-// HTTPModule provides the router and HTTP server.
+// HTTPModule 提供路由和 HTTP 服务。
 var HTTPModule = fx.Module("http",
-	fx.Provide(http.NewRouter),
+	fx.Provide(httpiface.NewRouter),
 	fx.Provide(server.New),
 )
 
-// Modules is the ordered set of fx modules composing the application.
+// Modules 组合基础设施模块；调用方需通过 fx.Supply 提供配置文件路径字符串。
 var Modules = fx.Options(
 	ConfigModule,
 	LoggerModule,
 	PostgresModule,
 	RedisModule,
 	HTTPModule,
+	// 显式消费依赖，避免 Fx 的惰性构造跳过数据库和 Redis 初始化。
+	// 参数顺序保证 HTTP 最后启动、最先停止。
+	fx.Invoke(func(*pgxpool.Pool, goredis.Cmdable, *http.Server) {}),
+	// 监听最后启动；若创建失败，Fx 会回滚已启动的 HTTP、Redis 和数据库。
+	fx.Invoke(registerConfigWatcher),
 )
