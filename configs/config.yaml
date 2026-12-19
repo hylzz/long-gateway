@@ -1,0 +1,53 @@
+system:
+  addr: ":8888"
+  router-prefix: ""
+  use-redis: false
+  use-mongo: false
+  read-timeout: 15
+  write-timeout: 60
+
+app:
+  node: "local-1"
+  app-id: "long-gateway"
+  env: "dev"
+
+jwt:
+  signing-key: "please-change-me"
+  expires-time: "720h"
+  buffer-time: "24h"
+  issuer: "long-gateway"
+
+zap:
+  level: "info"
+  prefix: "[LGW] "
+  format: "console"
+  director: "logs"
+  encode-level: "LowercaseColorLevelEncoder"
+  stacktrace-key: "stacktrace"
+  show-line: true
+  log-in-console: true
+  retention-day: 7
+
+redis:
+  addr: "127.0.0.1:6379"
+  password: ""
+  db: 0
+  useCluster: false
+  clusterAddrs: []
+
+mongo:
+  database: "long_gateway"
+  username: ""
+  password: ""
+  auth-source: "admin"
+  min-pool-size: 4
+  max-pool-size: 64
+  socket-timeout-ms: 30000
+  connect-timeout-ms: 5000
+  hosts:
+    - host: "127.0.0.1"
+      port: "27017"
+
+cors:
+  mode: "allow-all"
+  whitelist: []

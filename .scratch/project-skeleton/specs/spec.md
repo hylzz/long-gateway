@@ -41,9 +41,9 @@ long-gateway 仓库当前只有 docs（PRD、架构文档、AGENTS.md），没�
 
 采用 `/ddd-go-architecture` 推荐布局，最小集只放骨架空包 + 基础设施：
 
-- `cmd/gateway/main.go` - 入口，组装依赖并启动
+- `cmd/gateway/main.go` - 入口，构建 fx.App 装配依赖并启动
 - `internal/interfaces/http/` - 接口层：router、middleware、handler（含 health/ping 示例）
-- `internal/application/` - 应用层：用例骨架（最小集可为空包，仅放 `app/` 组装容器）
+- `internal/application/` - 应用层：用例骨架（最小集可为空包，用例通过 `fx.Provide` 注册）
 - `internal/domain/` - 领域层：最小集放 `shared/` 值对象（如基础模型混入的领域版），不含业务聚合
 - `internal/infrastructure/` - 基础设施层：`config/`、`logger/`、`persistence/mongo/`、`cache/redis/`、`server/`
 - `config/` - 配置结构体定义（每个配置项一个文件，照搬 gva 风格）
@@ -54,9 +54,15 @@ long-gateway 仓库当前只有 docs（PRD、架构文档、AGENTS.md），没�
 
 ### 依赖注入方式
 
-V1 最小集用手动构造函数注入（不引入 wire/fx），在 `cmd/gateway/main.go` 显式组装：
+使用 [uber-go/fx](https://github.com/uber-go/fx) 作为依赖注入框架，在 `cmd/gateway/main.go` 通过 `fx.New` + `fx.Invoke` 装配整个应用对象图：
+
 config -> logger -> mongo -> redis -> repositories -> app services -> router -> server。
-后续业务复杂时再评估引入 wire/fx。
+
+- 每个基础设施/业务模块提供一个 `fx.Provide` 模块函数，返回构造好的实例作为 fx 可注入的构造函数（如 `config.New`、`logger.New`、`mongo.New`、`redis.New`、`server.New`）
+- 组件之间通过构造函数参数声明依赖，由 fx 自动解析拓扑顺序（不再手写顺序链）
+- 生命周期由 fx.App 统一管理：`fx.Lifecycle` hook 负责启动 HTTP server 与优雅关闭（SIGTERM/SIGINT 监听、在途请求超时、DB/Redis 连接关闭）
+- Application 层用 `fx.Provide` 注册用例，Infrastructure 层用 `fx.Provide` 注册 Repository 实现；接口层 handler 在 `fx.Invoke` 阶段挂载路由
+- 不使用全局单例（不照搬 gva `global.GVA_*`），依赖通过构造函数参数流动，`app.Container` 退化为 fx 模块聚合
 
 ### 配置加载（参考 gva `core/viper.go`）
 
@@ -97,10 +103,10 @@ config -> logger -> mongo -> redis -> repositories -> app services -> router -> 
 
 ### 优雅关闭（参考 gva `core/server_run.go`）
 
-- 监听 SIGTERM/SIGINT
-- 先标记不接收新连接（`http.Server.Shutdown`）
-- 设置超时等待在途请求（含 SSE 长连接，留足时间或主动关闭）
-- 关闭 DB/Redis 连接
+- 通过 fx.Lifecycle hook 注册启动与停止钩子（不手写信号监听主循环）
+- 启动：HTTP server `ListenAndServe` 在 `OnStart`，DB/Redis `Connect`/`Ping` 在各自构造函数或 `OnStart` hook
+- 停止：收到 SIGTERM/SIGINT 后 fx.App 触发 `OnStop`，按依赖逆序执行：先 `http.Server.Shutdown` 停止接收新连接并等待在途请求（含 SSE 长连接，留足时间或主动关闭），再关闭 DB/Redis 连接
+- fx.App 负责信号监听与整体协调，`cmd/gateway/main.go` 只需 `app.Run()`（或 `app.Start()` + 等待信号 + `app.Stop()`）
 
 ### DDD 边界校验
 
@@ -111,7 +117,7 @@ config -> logger -> mongo -> redis -> repositories -> app services -> router -> 
 ### 参考来源
 
 - 配置/日志/DB/Redis/路由/中间件/优雅关闭的实现模式参考 gin-vue-admin `server/core/`、`server/initialize/`、`server/middleware/`、`server/config/`，按 DDD 改造为基础设施层实现
-- 不照搬 gva 的 `global.GVA_*` 全局单例；改为构造函数注入并持有在 `app.Container` 中
+- 不照搬 gva 的 `global.GVA_*` 全局单例；改为 fx 依赖注入，组件通过构造函数参数持有依赖，由 `fx.App` 装配与生命周期管理
 
 ## Testing Decisions
 
@@ -144,7 +150,7 @@ config -> logger -> mongo -> redis -> repositories -> app services -> router -> 
 - Web 控制台前端
 - Helm chart（仅 docker-compose 本地开发）
 - Prometheus /metrics 端点
-- 复杂依赖注入框架（wire/fx）
+- wire 依赖注入框架（V1 选用 fx，不引入 wire）
 - 数据库 migration 工具（V1 不用 AutoMigrate，集合由文档自然演进，索引按需显式创建）
 
 ## Further Notes

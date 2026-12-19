@@ -78,3 +78,6 @@ data/
 .direnv/
 .terraform/
 *.tfstate*
+
+handoff-docs/
+.cursor/
