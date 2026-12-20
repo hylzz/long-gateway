@@ -50,6 +50,8 @@ func Load(path string) (*rootconfig.Server, error) {
 	if err := v.Unmarshal(cfg); err != nil {
 		return nil, errors.New("decode config: invalid value type")
 	}
+	// 首次密码只允许环境注入，不从持久化配置文件读取。
+	cfg.Admin.BootstrapPassword = os.Getenv("LGW_ADMIN_BOOTSTRAP_PASSWORD")
 	if _, _, err := net.SplitHostPort(cfg.System.Addr); err != nil {
 		return nil, fmt.Errorf("system.addr must contain a host and port")
 	}

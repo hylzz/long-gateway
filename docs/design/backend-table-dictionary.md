@@ -3,6 +3,8 @@
 状态：**设计基线；业务边界已确认，不是 migration 或已实施的 schema。**
 见 [ADR-0006](../adr/0006-tenant-hierarchy-and-redis-session.md)、[设计说明](tenant-and-session-revision.md)及[一致性契约](backend-consistency.md)。26 张 PostgreSQL 候选表按垂直功能增量落地；数值上限、索引和恢复步骤为工程基线，仍须实现验证。
 
+当前首个登录切片已通过显式 migration 实现 Tenant/Org 最小身份、role/user、config_revision 和迁移账本；不是本文 26 表全部落地，Org 治理字段也尚未加入。实际 SQL 见 [0001](../../internal/infrastructure/persistence/postgres/migrations/0001_admin_identity.sql)，启动与真实集成验收见[开发文档](../development.md)。
+
 ## 1. 通用约定
 
 - `PK` 为主键，`UQ` 为唯一约束，`FK` 为外键；未标 NULL 的字段均 NOT NULL。`—` 表示必须由应用显式提供，没有数据库默认值。
@@ -438,7 +440,7 @@ V1 不建 hourly/day 聚合表。请求量 `COUNT(usage_records.request_pk)`、�
 | applied_at | timestamptz / 当前时间 | 成功事务提交时记录 |
 | execution_ms | bigint / — | 非负，执行耗时 |
 
-仅记录成功迁移；普通迁移与该行同事务提交。非事务 DDL 的中间状态必须有单独显式流程，不假装由此表自动提供失败回滚。schema 归属和 runner 选型由首个实现任务确定，不为本设计引入新依赖。
+仅记录成功迁移；普通迁移与该行同事务提交。当前采用 pgx + 内嵌 SQL 的轻量 runner，不引入额外迁移框架；账本位于 public schema。execution_ms 记录该版本从开始到写入账本前的耗时，不含最终提交等待。非事务 DDL 的中间状态必须有单独显式流程，当前 runner 不支持此类迁移。
 
 ## 8. Redis 会话与热状态（不是额外 PG 业务表）
 

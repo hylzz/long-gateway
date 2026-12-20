@@ -14,6 +14,8 @@ import (
 	"go.uber.org/zap"
 
 	"github.com/hylzz/long-gateway/config"
+	adminapp "github.com/hylzz/long-gateway/internal/application/admin"
+	"github.com/hylzz/long-gateway/internal/infrastructure/auth"
 	"github.com/hylzz/long-gateway/internal/infrastructure/cache/redis"
 	configloader "github.com/hylzz/long-gateway/internal/infrastructure/config"
 	"github.com/hylzz/long-gateway/internal/infrastructure/logger"
@@ -137,12 +139,38 @@ var HTTPModule = fx.Module("http",
 	fx.Provide(server.New),
 )
 
+// AdminModule 提供在线认证；依赖关闭时只保留不可用接口，绝不开放匿名业务路由。
+var AdminModule = fx.Module("admin",
+	fx.Provide(func(lc fx.Lifecycle, cfg *config.Server, pool *pgxpool.Pool, client goredis.Cmdable) (*adminapp.Service, error) {
+		if pool == nil || client == nil {
+			return nil, nil
+		}
+		tokens, tokenTTL, sessionTTL, err := auth.NewTokens(cfg.JWT)
+		if err != nil {
+			return nil, err
+		}
+		passwords, err := auth.NewPasswords()
+		if err != nil {
+			return nil, err
+		}
+		lc.Append(fx.Hook{OnStart: func(ctx context.Context) error {
+			if err := pginfra.CheckSchema(ctx, pool); err != nil {
+				return err
+			}
+			return pginfra.BootstrapAdmin(ctx, pool, cfg.Admin.BootstrapUsername, cfg.Admin.BootstrapPassword)
+		}})
+		return adminapp.New(pginfra.NewAdminRepository(pool), redis.NewAdminSessions(client),
+			tokens, passwords, tokenTTL, sessionTTL), nil
+	}),
+)
+
 // Modules 组合基础设施模块；调用方需通过 fx.Supply 提供配置文件路径字符串。
 var Modules = fx.Options(
 	ConfigModule,
 	LoggerModule,
 	PostgresModule,
 	RedisModule,
+	AdminModule,
 	HTTPModule,
 	// 显式消费依赖，避免 Fx 的惰性构造跳过数据库和 Redis 初始化。
 	// 参数顺序保证 HTTP 最后启动、最先停止。

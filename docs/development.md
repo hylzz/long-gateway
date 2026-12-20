@@ -1,8 +1,8 @@
-# 后端本地开发与骨架验收
+# 后端本地开发与验收
 
 ## 启动
 
-使用 `go.mod` 声明的 Go 版本或更新版本。当前骨架只提供健康检查和控制面连通性检查，不包含登录、模型代理或业务表。
+使用 `go.mod` 声明的 Go 版本或更新版本。当前已实现健康检查、管理员初始化、登录和在线 profile；尚未实现模型代理、登出、续签、改密和角色/API 授权管理。
 
 不依赖数据库的最小启动方式：
 
@@ -13,15 +13,60 @@ curl http://127.0.0.1:8888/v1/health
 curl http://127.0.0.1:8888/admin/v1/ping
 ```
 
+不启用数据库时，只有探针可用；登录返回 `503 admin_auth_unavailable`，profile 无凭证返回 `401 invalid_admin_token`，不会开放匿名业务访问。
+
 使用本机共享 PostgreSQL / Redis：
 
 ```bash
 # 先启动本机共享基础设施；仓库不维护它们的 Compose 配置。
 make db-init
+# 普通服务启动不创建表；必须先显式迁移。
+make migrate
+# 安全注入稳定的 JWT 密钥（至少 32 字节），勿写入仓库。
+read -r -s -p 'JWT signing key: ' LGW_JWT_SIGNING_KEY; echo
+export LGW_JWT_SIGNING_KEY
+# 首次启动要求 12–72 字节密码，原样保留空白，不出现在命令行历史中。
+read -r -s -p 'Initial admin password: ' LGW_ADMIN_BOOTSTRAP_PASSWORD; echo
+export LGW_ADMIN_BOOTSTRAP_PASSWORD
 make run
 ```
 
-`make db-init` 会创建本项目的角色和数据库，不创建业务表；仅用于本地开发，不应对生产数据库运行。生产业务表使用后续显式 SQL migration。
+`make db-init` 只创建本项目的角色和数据库，仅用于本地开发，不应对生产数据库运行。`make migrate` 使用 `configs/config.yaml`；指定其他配置时使用 `go run ./cmd/admin -c <配置文件> -action migrate`。
+
+### 显式迁移与初始化
+
+- 首批 migration 建立 `meta.tenants`、`meta.orgs`、`auth.roles`、`auth.admin_users`、`meta.config_revision`，以及 `public.schema_migrations` 账本。Org 此时只有身份字段，治理字段随相关任务增量加入；没有 PostgreSQL 会话表。
+- 迁移使用应用内嵌、带版本与 SHA-256 校验和的 SQL；同一固定连接获取/释放 advisory lock。每个版本的 DDL 和成功记录同事务提交，失败回滚，重复执行不重复建表。
+- 单次迁移上限 2 分钟，锁等待上限 5 秒，单语句上限 60 秒。失败时停止部署；检查连通性、权限、迁移账本和数据库状态后重试，不自动执行 down，也不能通过改写已执行脚本或账本校验和“修复”。
+- 普通启动只检查迁移版本/校验和，再初始化种子管理员，完成后才监听 HTTP。数据库比二进制旧、新或脚本校验不符时拒绝启动。生产迁移角色和运行角色应分离；运行角色需要读账本及访问本切片业务表，不需要 DDL 权限。
+- 默认种子名为 `admin`，可用 `LGW_ADMIN_BOOTSTRAP_USERNAME` 显式指定，部署后保持稳定。首次密码**只读取** `LGW_ADMIN_BOOTSTRAP_PASSWORD`，不读取 YAML 中的密码。使用 bcrypt，入口拒绝超过 72 字节的密码，不做截断。
+- 并发初始化只创建一份平台角色和账号；已有账号不覆盖密码、角色、强制改密或禁用/删除状态，重启不再要求初始密码。初始化后可从部署配置中移除该密码。首次账号默认 `must_change_password=true`，当前切片仍只提供登录和 profile，改密由下一任务交付。
+
+### 认证接口
+
+| 接口 | 当前行为 |
+|---|---|
+| `POST /admin/v1/auth/login` | JSON 包含 `username`、`password`；成功返回 `token`、`token_type=Bearer`、UTC `expires_at` |
+| `GET /admin/v1/auth/profile` | 使用 `Authorization: Bearer <token>`；返回当前 `id/username/nickname/role_id/scope/tenant_id/org_id/must_change_password` |
+| `/health`、`/v1/health`、`/admin/v1/ping` | 公开探针，不代表完整业务能力已交付 |
+
+登录请求体最多 4 KiB，用户名为 3–64 字符的小写 ASCII 标识；登录密码为 1–72 字节（新建密码为 12–72 字节）。并发密码验证最多 16 个，满载返回 `429 admin_login_busy`。这只是单实例资源保护，不替代后续部署层登录频率限制。
+
+JWT 固定 HS256，强制校验签名、issuer、audience、签发/过期时间和标识；不从 claims 获取当前角色或数据范围。默认 token 30 分钟、会话绝对期限 12 小时；当前尚无自动续签，token 到期须重新登录。会话先写 Redis 后才返回 token，所有 profile 请求在线核对 Redis 与 PG 的账号、归属、凭证版本及 epoch，响应不缓存。
+
+- 用户名不存在、密码错误、账号禁用/删除、无效 JWT、会话缺失/过期：`401 invalid_admin_token`。
+- Redis/PG 不可用、会话数据损坏、无法确认持久代际：`503 admin_auth_unavailable`，不降级为仅 JWT 验签。
+- 账号属于一个部门，profile 返回的 `scope` 仅表示当前角色范围；本切片没有开放资源管理 API，不代表 Casbin/API 授权与部门子树查询已经实现。
+
+### Redis 回退后的会话失效
+
+Redis 恢复/故障转移可能使已删除的 sid 重新出现。**必须先停止所有实例的管理认证流量（含登录），再执行：**
+
+```bash
+go run ./cmd/admin -c configs/config.yaml -action invalidate-sessions
+```
+
+该命令推进 PG 的 `session_epoch`，不会扫描或清空 Redis。确认数据库更新成功、全部实例读取当前数据库后才恢复流量；更新失败则保持关闭。现有 JWT 即使在 Redis 中仍有会话也会被拒绝。该命令不负责自动控制入口网关，不能把普通进程重启或 Redis Ping 当成回退恢复门禁；自动故障转移的运维联动仍需后续交付验证。
 
 ## 配置约定
 
@@ -30,7 +75,8 @@ make run
 - 空环境变量会覆盖 YAML 值。白名单等复杂对象集合放在 YAML 中维护。
 - `.env.example` 是变量模板，程序不自动读取 `.env`；可复制后由 shell 或部署平台导入。
 - `system.addr` 必须包含端口，HTTP 超时不得为负数，CORS 模式必须是已支持的值。
-- 示例密码和 JWT 密钥仅供本地使用；后续启用鉴权前必须替换。
+- YAML 中的 JWT 密钥为空，启用 PostgreSQL + Redis 后必须安全注入有效值；本地 PostgreSQL 示例密码不能用于生产。
+- `jwt.expires-time` 和 `jwt.session-time` 要求正整数秒，后者不能短于前者；`jwt.buffer-time` 暂未消费，随续签任务启用。
 
 ## 热重载范围
 
@@ -62,3 +108,24 @@ git diff --check
 ```
 
 自动测试覆盖文件选择、环境变量覆盖、错误配置拒绝、真实文件事件、CORS 策略切换与失败保留、监听器关闭、Fx 依赖启动验证、端口占用、HTTP 退出和错误响应。默认测试不要求连接本机共享数据库，真实基础设施连通性需要单独做启停验证。
+
+### 真实 PostgreSQL + Redis 验收
+
+`internal/integration` 的基础设施测试默认跳过。显式提供一个**可清空**且名字以 `lgw_test_` 开头的独立数据库；测试会删除并重建该库中的 `auth`、`meta` 和迁移账本，绝不能指向业务库。Redis 只创建随机 sid 并在结束时删除对应键，不执行 `FLUSHDB`。
+
+以下示例沿用本机开发容器与角色：
+
+```bash
+(
+  set -e
+  db="lgw_test_admin_$(date +%s)"
+  docker exec postgres psql -U postgres -v ON_ERROR_STOP=1 \
+    -c "CREATE DATABASE $db OWNER long_gateway"
+  trap 'docker exec postgres psql -U postgres -c "DROP DATABASE IF EXISTS $db WITH (FORCE)"' EXIT
+  export LGW_TEST_POSTGRES_DSN="postgres://long_gateway:long_gateway@127.0.0.1:5432/$db?sslmode=disable"
+  export LGW_TEST_REDIS_ADDR=127.0.0.1:6379
+  go test -race -count=1 -v ./internal/integration
+)
+```
+
+Redis 需要认证时同时设置 `LGW_TEST_REDIS_PASSWORD`。该测试覆盖迁移失败回滚/并发/重复/校验和、初始化/重启不覆盖密码或复活账号、四 scope 归属约束、登录/profile、坏签名与过期、缺失/损坏会话、PG/Redis 失败、凭证版本及 epoch 失效，以及真实 Fx 启停。不会模拟 Redis 主从自动故障转移，也不替代后续登出/续签的竞争测试。

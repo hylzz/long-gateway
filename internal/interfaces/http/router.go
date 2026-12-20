@@ -7,6 +7,8 @@ import (
 	"net/http"
 
 	"github.com/hylzz/long-gateway/config"
+	adminapp "github.com/hylzz/long-gateway/internal/application/admin"
+	adminhttp "github.com/hylzz/long-gateway/internal/interfaces/http/admin"
 	"github.com/hylzz/long-gateway/internal/interfaces/http/handler"
 	"github.com/hylzz/long-gateway/internal/interfaces/http/httperr"
 	"github.com/hylzz/long-gateway/internal/interfaces/http/middleware"
@@ -19,6 +21,7 @@ type RouterParams struct {
 	Config     *config.Server     // 只读启动配置，运行期间不原地修改。
 	Logger     *zap.Logger        // 请求日志与异常日志的输出器。
 	CORSConfig func() config.CORS `optional:"true"` // 返回当前只读 CORS 快照；允许省略。
+	Admin      *adminapp.Service  `optional:"true"` // 依赖关闭时为空，认证接口仍拒绝放行。
 }
 
 // NewRouter 装配数据面、控制面路由及统一错误响应。
@@ -55,6 +58,7 @@ func NewRouter(p RouterParams) *gin.Engine {
 	admin.Use(middleware.CORS(corsConfig))
 	{
 		admin.GET("/ping", handler.Ping)
+		adminhttp.Register(admin, p.Admin)
 	}
 
 	// 顶层健康检查供探针调用，不受控制面 CORS 策略限制。

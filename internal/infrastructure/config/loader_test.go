@@ -56,6 +56,21 @@ func TestEnvironmentOverridesMissingAndExistingFields(t *testing.T) {
 	}
 }
 
+func TestBootstrapPasswordOnlyComesFromEnvironment(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "config.yaml")
+	writeConfig(t, path, "system:\n  addr: ':9000'\nadmin:\n  bootstrap-password: ignored-file-secret\n")
+	for _, secret := range []string{"", " secret from environment "} {
+		t.Setenv("LGW_ADMIN_BOOTSTRAP_PASSWORD", secret)
+		cfg, err := Load(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if cfg.Admin.BootstrapPassword != secret {
+			t.Fatal("bootstrap password was altered or loaded from YAML")
+		}
+	}
+}
+
 func TestLoadRejectsInvalidConfig(t *testing.T) {
 	for _, tt := range []struct{ name, body string }{
 		{"invalid yaml", "system: ["},

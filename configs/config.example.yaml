@@ -12,10 +12,14 @@ app:
   env: "dev"
 
 jwt:
-  signing-key: "please-change-me"
-  expires-time: "720h"
-  buffer-time: "24h"
+  signing-key: ""
+  expires-time: "30m"
+  buffer-time: "5m"
+  session-time: "12h"
   issuer: "long-gateway"
+
+admin:
+  bootstrap-username: "admin"
 
 zap:
   level: "info"

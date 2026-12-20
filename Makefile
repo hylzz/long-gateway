@@ -1,4 +1,4 @@
-.PHONY: run test lint build fmt vet db-init
+.PHONY: run test lint build fmt vet db-init migrate
 
 run:
 	go run ./cmd/gateway
@@ -17,6 +17,9 @@ fmt:
 
 build:
 	go build -o bin/gateway ./cmd/gateway
+
+migrate:
+	go run ./cmd/admin -action migrate
 
 db-init:
 	bash scripts/postgres/init.sh
