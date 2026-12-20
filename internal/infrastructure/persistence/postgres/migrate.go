@@ -25,7 +25,7 @@ type migration struct {
 }
 
 func migrations() []migration {
-	names := []string{"0001_admin_identity.sql", "0002_admin_events.sql"}
+	names := []string{"0001_admin_identity.sql", "0002_admin_events.sql", "0003_admin_permissions.sql"}
 	result := make([]migration, 0, len(names))
 	for i, name := range names {
 		raw, err := migrationFiles.ReadFile("migrations/" + name)

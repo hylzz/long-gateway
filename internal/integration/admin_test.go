@@ -224,7 +224,7 @@ admin:
 		t.Fatal(err)
 	}
 	service := application.New(postgres.NewAdminRepository(pool), cache.NewAdminSessions(client), tokens, passwords, tokenTTL, sessionTTL, 5*time.Minute)
-	router := httpiface.NewRouter(httpiface.RouterParams{Config: cfg, Logger: zap.NewNop(), Admin: service})
+	router := httpiface.NewRouter(httpiface.RouterParams{AuthHandler: adminhttp.NewAuthHandler(service), Config: cfg, Logger: zap.NewNop(), Admin: service})
 	request := func(t *testing.T, handler http.Handler, method, path, body, token string, status int) *httptest.ResponseRecorder {
 		t.Helper()
 		req := httptest.NewRequest(method, path, strings.NewReader(body))
@@ -269,7 +269,7 @@ admin:
 			t.Fatal(err)
 		}
 		second := application.New(postgres.NewAdminRepository(pool), cache.NewAdminSessions(client), tokens, passwords, tokenTTL, sessionTTL, 5*time.Minute)
-		secondRouter := httpiface.NewRouter(httpiface.RouterParams{Config: cfg, Logger: zap.NewNop(), Admin: second})
+		secondRouter := httpiface.NewRouter(httpiface.RouterParams{AuthHandler: adminhttp.NewAuthHandler(second), Config: cfg, Logger: zap.NewNop(), Admin: second})
 		router.GET("/admin/v1/restricted", adminhttp.Authenticate(service), func(c *gin.Context) { c.Status(204) })
 		raw := login(t, user, oldPassword)
 		c, _ := tokens.Parse(raw)
@@ -429,7 +429,7 @@ admin:
 		exec(t, "ALTER TABLE audit.admin_events DROP CONSTRAINT reject_password_test")
 		request(t, secondRouter, "GET", "/admin/v1/auth/profile", "", current, 200)
 		failedCleanup := application.New(postgres.NewAdminRepository(pool), deleteFailure{store}, tokens, passwords, tokenTTL, sessionTTL, 5*time.Minute)
-		changeRouter := httpiface.NewRouter(httpiface.RouterParams{Config: cfg, Logger: zap.NewNop(), Admin: failedCleanup})
+		changeRouter := httpiface.NewRouter(httpiface.RouterParams{AuthHandler: adminhttp.NewAuthHandler(failedCleanup), Config: cfg, Logger: zap.NewNop(), Admin: failedCleanup})
 		request(t, changeRouter, "PUT", "/admin/v1/auth/password", changeBody(oldPassword, newPassword), current, 204)
 		for _, token := range []string{current, another} {
 			request(t, router, "GET", "/admin/v1/auth/profile", "", token, 401)
@@ -645,7 +645,7 @@ admin:
 			application.New(postgres.NewAdminRepository(pool), cache.NewAdminSessions(deadRedis), tokens, passwords, tokenTTL, sessionTTL, 5*time.Minute),
 			application.New(postgres.NewAdminRepository(deadPool), cache.NewAdminSessions(client), tokens, passwords, tokenTTL, sessionTTL, 5*time.Minute),
 		} {
-			broken := httpiface.NewRouter(httpiface.RouterParams{Config: cfg, Logger: zap.NewNop(), Admin: svc})
+			broken := httpiface.NewRouter(httpiface.RouterParams{AuthHandler: adminhttp.NewAuthHandler(svc), Config: cfg, Logger: zap.NewNop(), Admin: svc})
 			request(t, broken, "GET", "/admin/v1/auth/profile", "", token, 503)
 			request(t, broken, "POST", "/admin/v1/auth/login", `{"username":"admin","password":"correct integration password"}`, "", 503)
 		}
@@ -691,7 +691,7 @@ func concurrently(t *testing.T, operation func() error) {
 
 // TestDisabledDependenciesRejectAuth 确保骨架模式保留探针但不会开启无认证业务入口。
 func TestDisabledDependenciesRejectAuth(t *testing.T) {
-	router := httpiface.NewRouter(httpiface.RouterParams{Config: &config.Server{}, Logger: zap.NewNop()})
+	router := httpiface.NewRouter(httpiface.RouterParams{AuthHandler: adminhttp.NewAuthHandler(nil), Config: &config.Server{}, Logger: zap.NewNop()})
 	for _, tc := range []struct {
 		method, path, body, token string
 		status                    int

@@ -7,6 +7,7 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
@@ -18,7 +19,27 @@ import (
 	"go.uber.org/fx"
 
 	"github.com/hylzz/long-gateway/internal/app"
+	adminhttp "github.com/hylzz/long-gateway/internal/interfaces/http/admin"
 )
+
+func TestHTTPModuleProvidesAuthHandlerWithDisabledDependencies(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "config.yaml")
+	saveConfig(t, path, configBody("allow-all", ""))
+	var handler *adminhttp.AuthHandler
+	_, server := newApp(t, path, fx.Populate(&handler))
+	if handler == nil {
+		t.Fatal("HTTP module did not provide auth handler")
+	}
+	// 关闭基础设施不等于缺少 handler；已装配的登录入口必须正常返回不可用。
+	request := httptest.NewRequest(http.MethodPost, "/admin/v1/auth/login",
+		strings.NewReader(`{"username":"operator","password":"password"}`))
+	request.Header.Set("Content-Type", "application/json")
+	response := httptest.NewRecorder()
+	server.Handler.ServeHTTP(response, request)
+	if response.Code != http.StatusServiceUnavailable {
+		t.Fatalf("login status = %d, want 503: %s", response.Code, response.Body.String())
+	}
+}
 
 func configBody(mode, extra string) string {
 	return fmt.Sprintf("system:\n  addr: '127.0.0.1:0'\n  use-postgres: false\n  use-redis: false\nzap:\n  level: error\ncors:\n  mode: %s\n%s", mode, extra)

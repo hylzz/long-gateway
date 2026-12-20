@@ -1,13 +1,15 @@
 package http
 
 import (
+	"net/http"
+
 	"github.com/gin-gonic/gin"
 	"go.uber.org/fx"
 	"go.uber.org/zap"
-	"net/http"
 
 	"github.com/hylzz/long-gateway/config"
 	adminapp "github.com/hylzz/long-gateway/internal/application/admin"
+	domain "github.com/hylzz/long-gateway/internal/domain/admin"
 	adminhttp "github.com/hylzz/long-gateway/internal/interfaces/http/admin"
 	"github.com/hylzz/long-gateway/internal/interfaces/http/handler"
 	"github.com/hylzz/long-gateway/internal/interfaces/http/httperr"
@@ -18,10 +20,12 @@ import (
 type RouterParams struct {
 	fx.In
 
-	Config     *config.Server     // 只读启动配置，运行期间不原地修改。
-	Logger     *zap.Logger        // 请求日志与异常日志的输出器。
-	CORSConfig func() config.CORS `optional:"true"` // 返回当前只读 CORS 快照；允许省略。
-	Admin      *adminapp.Service  `optional:"true"` // 依赖关闭时为空，认证接口仍拒绝放行。
+	AuthHandler *adminhttp.AuthHandler // 由 HTTPModule 注入；依赖关闭时仍保留拒绝访问的处理器。
+	Config      *config.Server         // 只读启动配置，运行期间不原地修改。
+	Logger      *zap.Logger            // 请求日志与异常日志的输出器。
+	CORSConfig  func() config.CORS     `optional:"true"` // 返回当前只读 CORS 快照；允许省略。
+	Management  *adminapp.Management   `optional:"true"` // 账号/角色管理，关闭依赖时拒绝放行。
+	Admin       *adminapp.Service      `optional:"true"` // 依赖关闭时为空，认证接口仍拒绝放行。
 }
 
 // NewRouter 装配数据面、控制面路由及统一错误响应。
@@ -43,6 +47,9 @@ func NewRouter(p RouterParams) *gin.Engine {
 		})
 	})
 
+	// 顶层健康检查供探针调用，不受控制面 CORS 策略限制。
+	r.GET("/health", handler.Health)
+
 	// 数据面按前缀分组，后续单独挂载 Key 鉴权。
 	v1 := r.Group("/v1")
 	{
@@ -58,11 +65,41 @@ func NewRouter(p RouterParams) *gin.Engine {
 	admin.Use(middleware.CORS(corsConfig))
 	{
 		admin.GET("/ping", handler.Ping)
-		adminhttp.Register(admin, p.Admin)
+
+		{
+			auth := admin.Group("/auth")
+			auth.POST("/login", p.AuthHandler.Login)
+			// 退出独立验签，不要求 sid 存在，保留重复退出的幂等语义。
+			auth.POST("/logout", p.AuthHandler.Logout)
+			authenticated := auth.Group("", adminhttp.Authenticate(p.Admin))
+			authenticated.GET("/profile", p.AuthHandler.Profile)
+			authenticated.PUT("/password", p.AuthHandler.ChangePassword)
+		}
+
+		// 业务路由共享在线认证；API 权限和数据范围仍在管理事务内检查。
+		protected := admin.Group("", adminhttp.Authenticate(p.Admin))
+		{
+			users := protected.Group("/admin-users")
+			users.GET("", adminhttp.HandleManagement(p.Management, domain.ListUsers))
+			users.POST("", adminhttp.HandleManagement(p.Management, domain.CreateUser))
+			users.GET("/:id", adminhttp.HandleManagement(p.Management, domain.GetUser))
+			users.PATCH("/:id", adminhttp.HandleManagement(p.Management, domain.UpdateUser))
+			users.DELETE("/:id", adminhttp.HandleManagement(p.Management, domain.DeleteUser))
+		}
+		{
+			roles := protected.Group("/roles")
+			roles.GET("", adminhttp.HandleManagement(p.Management, domain.ListRoles))
+			roles.POST("", adminhttp.HandleManagement(p.Management, domain.CreateRole))
+			roles.GET("/:id", adminhttp.HandleManagement(p.Management, domain.GetRole))
+			roles.PATCH("/:id", adminhttp.HandleManagement(p.Management, domain.UpdateRole))
+			roles.DELETE("/:id", adminhttp.HandleManagement(p.Management, domain.DeleteRole))
+			roles.GET("/:id/permissions", adminhttp.HandleManagement(p.Management, domain.GetPermissions))
+			roles.POST("/:id/permissions", adminhttp.HandleManagement(p.Management, domain.SetPermissions))
+		}
+		{
+			apis := protected.Group("/apis")
+			apis.GET("", adminhttp.HandleManagement(p.Management, domain.ListAPIs))
+		}
 	}
-
-	// 顶层健康检查供探针调用，不受控制面 CORS 策略限制。
-	r.GET("/health", handler.Health)
-
 	return r
 }

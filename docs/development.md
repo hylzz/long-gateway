@@ -2,7 +2,7 @@
 
 ## 启动
 
-使用 `go.mod` 声明的 Go 版本或更新版本。当前已实现健康检查、管理员初始化、登录、在线 profile、登出、自动续签和改密；尚未实现模型代理和角色/API 授权管理。
+使用 `go.mod` 声明的 Go 版本或更新版本。当前已实现健康检查、管理员初始化、登录、在线 profile、登出、自动续签、改密，以及账号/角色/API 授权管理；尚未实现菜单、完整 Tenant/Org/App CRUD 和模型代理。
 
 不依赖数据库的最小启动方式：
 
@@ -35,7 +35,7 @@ make run
 
 ### 显式迁移与初始化
 
-- 首批 migration 建立 `meta.tenants`、`meta.orgs`、`auth.roles`、`auth.admin_users`、`meta.config_revision`，以及 `public.schema_migrations` 账本；`0002` 加入 `audit.admin_events`，记录与改密同事务提交的安全事件。Org 此时只有身份字段，治理字段随相关任务增量加入；没有 PostgreSQL 会话表。
+- 首批 migration 建立 `meta.tenants`、`meta.orgs`、`auth.roles`、`auth.admin_users`、`meta.config_revision`，以及 `public.schema_migrations` 账本；`0002` 加入 `audit.admin_events`，`0003` 加入 `auth.api_permissions`、`auth.role_permissions` 和内置角色的初始授权。Org 此时只有身份字段，治理字段随相关任务增量加入；没有 PostgreSQL 会话表。
 - 迁移使用应用内嵌、带版本与 SHA-256 校验和的 SQL；同一固定连接获取/释放 advisory lock。每个版本的 DDL 和成功记录同事务提交，失败回滚，重复执行不重复建表。
 - 单次迁移上限 2 分钟，锁等待上限 5 秒，单语句上限 60 秒。失败时停止部署；检查连通性、权限、迁移账本和数据库状态后重试，不自动执行 down，也不能通过改写已执行脚本或账本校验和“修复”。
 - 普通启动只检查迁移版本/校验和，再初始化种子管理员，完成后才监听 HTTP。数据库比二进制旧、新或脚本校验不符时拒绝启动。生产迁移角色和运行角色应分离；运行角色需要读账本及访问本切片业务表，不需要 DDL 权限。
@@ -64,7 +64,37 @@ JWT 固定 HS256，强制校验签名、issuer、audience、签发/过期时间�
 - 强制改密账号访问白名单外的受保护入口：`403 password_change_required`。
 - 用户名不存在、密码错误、账号禁用/删除、无效 JWT、会话缺失/过期：`401 invalid_admin_token`。
 - Redis/PG 不可用、会话数据损坏、无法确认持久代际：`503 admin_auth_unavailable`，不降级为仅 JWT 验签。
-- 账号属于一个部门，profile 返回的 `scope` 仅表示当前角色范围；本切片没有开放资源管理 API，不代表 Casbin/API 授权与部门子树查询已经实现。
+- 账号属于一个部门，profile 返回的 `scope` 表示当前角色范围；管理接口另行执行当前 API 权限及数据范围检查，不能仅凭 profile 或前端菜单放行。
+
+### 账号、角色与 API 授权接口
+
+下列接口都要求在线 Bearer 认证且已完成首次改密：
+
+| 接口 | 行为 |
+|---|---|
+| `GET /admin/v1/admin-users` | 按数据范围分页；可用 `tenant_id`、`org_id` 缩小范围 |
+| `POST /admin/v1/admin-users` | 创建账号，输入 `username/password/role_id` 及可选 `nickname/tenant_id/org_id`；初始强制改密 |
+| `GET /admin/v1/admin-users/:id` | 查看范围内账号，不返回凭证 |
+| `PATCH /admin/v1/admin-users/:id` | 带 `version`，可改 `nickname/role_id/status` 或设置 `must_change_password=true` |
+| `DELETE /admin/v1/admin-users/:id?version=N` | 软删除，用户名不复用 |
+| `GET /admin/v1/roles`、`GET /admin/v1/roles/:id` | 查询角色；非平台只可见自身可委派的角色 |
+| `POST /admin/v1/roles` | 平台创建角色，输入 `code/name/scope`，可选 `parent_id/delegatable/default_router` |
+| `PATCH /admin/v1/roles/:id` | 平台带 `version` 修改 `name/parent_id/delegatable/default_router`；不允许改 code/scope |
+| `DELETE /admin/v1/roles/:id?version=N` | 平台删除非内置且无账号/子角色引用的角色 |
+| `GET /admin/v1/roles/:id/permissions` | 返回角色版本、直接授权与含继承的有效权限 ID |
+| `POST /admin/v1/roles/:id/permissions` | 平台带 `version`、`permission_ids` 整组替换直接授权；`[]` 撤销全部直接授权 |
+| `GET /admin/v1/apis` | 分页权限目录；非平台只可见自己拥有的权限 |
+
+列表参数 `page` 默认 1、上限 1,000,000；`page_size` 默认 20、上限 100。返回 `items/total/page/page_size`。创建返回 `201`，删除返回 `204`，其他成功返回 `200`。JSON 请求体上限 16 KiB；拒绝未知字段、重复/未知查询参数、非规范 UUID。角色 PATCH 省略 `parent_id` 保持原值，显式 `null` 清除继承；`default_router=""` 清除导航提示。更新、删除和授权替换都要求最新资源版本。
+
+- 平台在自身 API 权限内跨 Tenant；Tenant 管理员在本租户全部部门内操作，Org 管理员只限自身部门和子树。非平台只能委派 `delegatable=true`、不超出自身有效权限的角色；Org 不得委派 tenant/platform。账号用户名及 Tenant/Org 归属不可修改。App scope 账号没有本组管理能力，绑定 App 的资源授权随后续 App 功能实现。
+- 角色由平台统一维护，只允许同 scope 继承；内置角色不可删除、变更继承/可委派性或替换授权。`platform-admin` 初始拥有本组全部 13 个权限；`tenant-admin`、`org-admin` 初始拥有账号管理和目录读取权限，不拥有角色写权限；`app-owner` 不拥有本组权限。目录及内置授权由迁移维护，不能通过 API 任意创建权限路径。
+- 每次操作从同一 PG 快照加载完整授权事实并构建只读 Casbin 策略，无跨请求策略缓存，也没有可独立写入的 `casbin_rule`。匹配精确的路由模板与 HTTP 方法，角色继承不扩大数据范围。变更提交后的新请求及其他实例直接读取新权限；加载失败返回 `503`，不回退旧策略。
+- 写入在全局授权锁内重新检查当前身份、权限、范围和资源版本；锁定配置版本行防止会话代际并发变化。检查变更后仍有至少一个 active、未删除且拥有完整目录有效权限的平台账号；失败返回 `409`。资源变更、授权版本递增和安全审计同事务提交；审计失败全部回滚。
+- 禁用、删除、角色调整或强制改密会递增账号凭证版本；重新启用不恢复旧 token。Redis 旧 sid 可留到 TTL 到期，但不能通过在线 PG 校验。昵称变更不使 token 失效。
+- 输入错误为 `400 invalid_request`；无权限或显式越界为 `403 admin_permission_denied`；不透明 ID 不存在或超出范围为 `404 admin_resource_not_found`；重名、版本过期、引用及安全约束冲突为 `409 admin_resource_conflict`。
+
+当前实现上限：1,024 个角色、256 个 API 权限、16,384 条直接授权；继承链最多 32 个角色；部门范围最多 32 层、10,000 节点。创建/授权超限拒绝写入，已有数据出现非法循环或加载超限时拒绝放行，不截断后授权。账号创建的密码计算并发上限为每实例 16；这是资源保护，不是生产登录限流。
 
 ### Redis 回退后的会话失效
 
@@ -75,6 +105,12 @@ go run ./cmd/admin -c configs/config.yaml -action invalidate-sessions
 ```
 
 该命令推进 PG 的 `session_epoch`，不会扫描或清空 Redis。确认数据库更新成功、全部实例读取当前数据库后才恢复流量；更新失败则保持关闭。现有 JWT 即使在 Redis 中仍有会话也会被拒绝。该命令不负责自动控制入口网关，不能把普通进程重启或 Redis Ping 当成回退恢复门禁；自动故障转移的运维联动仍需后续交付验证。
+
+## 路由组织
+
+路由入口统一在 `internal/interfaces/http/router.go`，按探针、数据面 `/v1`、控制面 `/admin/v1` 及 `auth/admin-users/roles/apis` 子组显式注册 HTTP 方法、路径、handler 和认证中间件。`internal/interfaces/http/admin/` 只处理请求，不再隐藏路由注册；新增管理接口还需同步权限目录迁移与路由契约测试。
+
+`AuthHandler` 由 `HTTPModule` 注册到 Fx，通过 `RouterParams` 注入，router 不创建 handler。关闭数据库依赖时仍提供 handler，由认证用例返回不可用；缺少 handler provider 则属于装配错误，不在 router 中回退构造。
 
 ## 配置约定
 
@@ -137,3 +173,5 @@ git diff --check
 ```
 
 Redis 需要认证时同时设置 `LGW_TEST_REDIS_PASSWORD`。该测试覆盖迁移失败回滚/并发/重复/校验和、初始化/重启不覆盖密码或复活账号、四 scope 归属约束、登录/profile、坏签名与过期、缺失/损坏会话、PG/Redis 失败、凭证版本及 epoch 失效，以及真实 Fx 启停。还覆盖两个服务实例并发续签、登出与续签竞争、旧 token 宽限、绝对期限、强制改密、并发改密、审计失败回滚及 Redis 清理失败后凭证失效。恢复测试通过写回已退出 sid 并推进 PG epoch 验证应用侧拒绝，不模拟 Redis 主从自动故障转移或生产入口门禁联动。
+
+账号/角色集成场景另覆盖 API 目录与实际路由一致性、乐观版本及引用冲突、Tenant/部门子树可见性、越权委派拒绝、同 scope 角色继承、跨实例撤权、审计失败后授权回滚、账号生命周期对旧 token 的影响，以及并发停用最后一个完整权限平台账号的保护。非法角色图、部门循环和策略存储不可用均拒绝访问；继承深度边界另有单元测试。上述测试不替代生产规模压测或自动故障转移演练。

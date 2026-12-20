@@ -18,29 +18,34 @@ import (
 const identityKey = "admin_identity"
 const maxLoginBodyBytes = 4096
 
-// Register 注册登录、退出、受保护的 profile 和改密；探针由上层路由明确公开。
-func Register(group *gin.RouterGroup, service *application.Service) {
-	group.POST("/auth/login", func(c *gin.Context) { login(c, service) })
-	// 退出独立验签而不要求 sid 存在，使相同有效 JWT 的重复退出保持幂等。
-	group.POST("/auth/logout", func(c *gin.Context) {
-		c.Header("Cache-Control", "no-store")
-		token, ok := bearer(c)
-		if !ok {
-			return
-		}
-		if err := service.Logout(c.Request.Context(), token); err != nil {
-			respondError(c, err)
-			return
-		}
-		c.Status(http.StatusNoContent)
-	})
-	protected := group.Group("")
-	protected.Use(Authenticate(service))
-	protected.PUT("/auth/password", func(c *gin.Context) { changePassword(c, service) })
-	protected.GET("/auth/profile", func(c *gin.Context) {
-		c.Header("Cache-Control", "no-store")
-		c.JSON(http.StatusOK, c.MustGet(identityKey))
-	})
+// AuthHandler 处理认证请求；路由分组及中间件由上层 router 显式配置。
+type AuthHandler struct {
+	service *application.Service
+}
+
+// NewAuthHandler 注入认证服务；服务关闭时仍由用例拒绝访问。
+func NewAuthHandler(service *application.Service) *AuthHandler {
+	return &AuthHandler{service: service}
+}
+
+// Logout 独立验签而不要求 sid 存在，使相同有效 JWT 的重复退出保持幂等。
+func (h *AuthHandler) Logout(c *gin.Context) {
+	c.Header("Cache-Control", "no-store")
+	token, ok := bearer(c)
+	if !ok {
+		return
+	}
+	if err := h.service.Logout(c.Request.Context(), token); err != nil {
+		respondError(c, err)
+		return
+	}
+	c.Status(http.StatusNoContent)
+}
+
+// Profile 返回认证中间件读取的当前身份，不依赖 JWT 中的旧角色。
+func (h *AuthHandler) Profile(c *gin.Context) {
+	c.Header("Cache-Control", "no-store")
+	c.JSON(http.StatusOK, c.MustGet(identityKey))
 }
 
 // Authenticate 校验 Bearer 与在线身份；以后新增的受保护接口必须复用此中间件并另加 API/数据范围授权。
@@ -81,7 +86,8 @@ func Authenticate(service *application.Service) gin.HandlerFunc {
 	}
 }
 
-func login(c *gin.Context, service *application.Service) {
+// Login 验证账号密码并签发在线会话令牌。
+func (h *AuthHandler) Login(c *gin.Context) {
 	c.Header("Cache-Control", "no-store")
 	c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, maxLoginBodyBytes)
 	var input struct {
@@ -98,7 +104,7 @@ func login(c *gin.Context, service *application.Service) {
 		httperr.BadRequest(c, "invalid login request")
 		return
 	}
-	token, expires, err := service.Login(c.Request.Context(), input.Username, input.Password)
+	token, expires, err := h.service.Login(c.Request.Context(), input.Username, input.Password)
 	if err != nil {
 		respondError(c, err)
 		return
@@ -115,7 +121,8 @@ func bearer(c *gin.Context) (string, bool) {
 	return fields[1], true
 }
 
-func changePassword(c *gin.Context, service *application.Service) {
+// ChangePassword 验证旧密码并更新凭证，使原有会话失效。
+func (h *AuthHandler) ChangePassword(c *gin.Context) {
 	var input struct {
 		OldPassword string `json:"old_password"`
 		NewPassword string `json:"new_password"`
@@ -135,7 +142,7 @@ func changePassword(c *gin.Context, service *application.Service) {
 	if !ok {
 		return
 	}
-	if err := service.ChangePassword(c.Request.Context(), token, input.OldPassword, input.NewPassword, c.GetString(httperr.RequestIDKey)); err != nil {
+	if err := h.service.ChangePassword(c.Request.Context(), token, input.OldPassword, input.NewPassword, c.GetString(httperr.RequestIDKey)); err != nil {
 		respondError(c, err)
 		return
 	}
@@ -143,6 +150,22 @@ func changePassword(c *gin.Context, service *application.Service) {
 }
 
 func respondError(c *gin.Context, err error) {
+	for _, failure := range []struct {
+		cause         error
+		status        int
+		code, message string
+	}{
+		{domain.ErrInput, http.StatusBadRequest, "invalid_request", "invalid admin request"},
+		{domain.ErrForbidden, http.StatusForbidden, "admin_permission_denied", "admin permission denied"},
+		{domain.ErrNotFound, http.StatusNotFound, "admin_resource_not_found", "admin resource not found"},
+		{domain.ErrConflict, http.StatusConflict, "admin_resource_conflict", "admin resource conflict"},
+	} {
+		if errors.Is(err, failure.cause) {
+			httperr.Respond(c, failure.status, httperr.Error{Code: failure.code, Message: failure.message, Type: "request_error"})
+			return
+		}
+	}
+
 	if errors.Is(err, domain.ErrPassword) {
 		httperr.BadRequest(c, "invalid password change")
 		return

@@ -15,6 +15,7 @@ import (
 	configloader "github.com/hylzz/long-gateway/internal/infrastructure/config"
 	"github.com/hylzz/long-gateway/internal/infrastructure/logger"
 	httpiface "github.com/hylzz/long-gateway/internal/interfaces/http"
+	adminhttp "github.com/hylzz/long-gateway/internal/interfaces/http/admin"
 )
 
 // startTestServer boots a real gin engine on an ephemeral port using a config
@@ -26,7 +27,7 @@ func startTestServer(t *testing.T, cfg *config.Server) (baseURL string, shutdown
 	if err != nil {
 		t.Fatalf("failed to init logger: %v", err)
 	}
-	router := httpiface.NewRouter(httpiface.RouterParams{Config: cfg, Logger: log})
+	router := httpiface.NewRouter(httpiface.RouterParams{AuthHandler: adminhttp.NewAuthHandler(nil), Config: cfg, Logger: log})
 
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {

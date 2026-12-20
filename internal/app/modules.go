@@ -22,6 +22,7 @@ import (
 	pginfra "github.com/hylzz/long-gateway/internal/infrastructure/persistence/postgres"
 	"github.com/hylzz/long-gateway/internal/infrastructure/server"
 	httpiface "github.com/hylzz/long-gateway/internal/interfaces/http"
+	adminhttp "github.com/hylzz/long-gateway/internal/interfaces/http/admin"
 )
 
 const dependencyPingTimeout = 10 * time.Second
@@ -135,6 +136,7 @@ var RedisModule = fx.Module("redis",
 
 // HTTPModule 提供路由和 HTTP 服务。
 var HTTPModule = fx.Module("http",
+	fx.Provide(adminhttp.NewAuthHandler),
 	fx.Provide(httpiface.NewRouter),
 	fx.Provide(server.New),
 )
@@ -168,6 +170,15 @@ var AdminModule = fx.Module("admin",
 		}})
 		return adminapp.New(pginfra.NewAdminRepository(pool), redis.NewAdminSessions(client),
 			tokens, passwords, tokenTTL, sessionTTL, renewBefore), nil
+	}, func(pool *pgxpool.Pool, client goredis.Cmdable) (*adminapp.Management, error) {
+		if pool == nil || client == nil {
+			return nil, nil
+		}
+		passwords, err := auth.NewPasswords()
+		if err != nil {
+			return nil, err
+		}
+		return adminapp.NewManagement(pginfra.NewManagementRepository(pool, auth.NewPolicy), passwords), nil
 	}),
 )
 
