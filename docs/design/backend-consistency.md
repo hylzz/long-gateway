@@ -20,7 +20,7 @@
 ### 1.2 JWT + Redis 会话与续签
 
 - 登录先验证并在线复查账号，再成功写 Redis sid，最后返回 JWT；会话缺失 401，Redis 故障 503，不回退纯 JWT 验签。
-- 续签由 Redis 原子比较/更新 jti；并发上一代请求只能复用当前 claims，不能无限续命。建议单 token 30 分钟、绝对会话 12 小时、临期 5 分钟续签、上一代宽限 30 秒，均为工程候选值而非用户逐项批准。
+- 续签由 Redis 原子比较/更新 jti；并发上一代请求只能复用当前 claims，不能无限续命。当前默认单 token 30 分钟、绝对会话 12 小时、临期 5 分钟续签、上一代宽限最多 30 秒；响应头为 `X-New-Token` 与 `X-New-Expires-At`，宽限和续签均不能突破截止时间。
 - 登出删除 sid；改密、禁用/删除在 PG 递增 credential_version，Redis 清理失败也不能继续接受旧 token。PG/Redis 不存在跨存储事务。
 - Redis 恢复可能导致已删 sid 复现，须先停管理认证、在 PG 递增 session_epoch 使旧登录失效，再恢复登录入口；不能仅依赖 Redis 自己保存的代际。
 - 完整字段、竞争与恢复边界见[设计说明 §4](tenant-and-session-revision.md#4-redis-在线会话)。不建 PG 会话表，不保存完整 JWT。

@@ -2,6 +2,7 @@ package middleware
 
 import (
 	"net/http"
+	"strings"
 
 	"github.com/gin-gonic/gin"
 
@@ -25,7 +26,7 @@ func CORS(current func() config.CORS) gin.HandlerFunc {
 			c.Header("Access-Control-Allow-Origin", wl.AllowOrigin)
 			c.Header("Access-Control-Allow-Headers", wl.AllowHeaders)
 			c.Header("Access-Control-Allow-Methods", wl.AllowMethods)
-			c.Header("Access-Control-Expose-Headers", wl.ExposeHeaders)
+			c.Header("Access-Control-Expose-Headers", adminExposeHeaders(wl.ExposeHeaders))
 			if wl.AllowCredentials {
 				c.Header("Access-Control-Allow-Credentials", "true")
 			}
@@ -51,7 +52,7 @@ func allowAll() gin.HandlerFunc {
 		c.Header("Access-Control-Allow-Origin", origin)
 		c.Header("Access-Control-Allow-Headers", "Content-Type,Authorization,X-Request-Id")
 		c.Header("Access-Control-Allow-Methods", "POST,GET,OPTIONS,DELETE,PUT,PATCH")
-		c.Header("Access-Control-Expose-Headers", "Content-Length,Access-Control-Allow-Origin,Access-Control-Allow-Headers,Content-Type,X-Request-Id")
+		c.Header("Access-Control-Expose-Headers", adminExposeHeaders("Content-Length,Access-Control-Allow-Origin,Access-Control-Allow-Headers,Content-Type,X-Request-Id"))
 		c.Header("Access-Control-Allow-Credentials", "true")
 		if c.Request.Method == http.MethodOptions {
 			c.AbortWithStatus(http.StatusNoContent)
@@ -68,4 +69,24 @@ func matchWhitelist(list []config.CORSWhitelist, origin string) *config.CORSWhit
 		}
 	}
 	return nil
+}
+
+// adminExposeHeaders 在两种 CORS 策略下均暴露续签协议，不覆盖既有业务头。
+func adminExposeHeaders(configured string) string {
+	for _, required := range []string{"X-New-Token", "X-New-Expires-At"} {
+		found := false
+		for _, header := range strings.Split(configured, ",") {
+			if strings.EqualFold(strings.TrimSpace(header), required) {
+				found = true
+				break
+			}
+		}
+		if !found {
+			if configured != "" {
+				configured += ","
+			}
+			configured += required
+		}
+	}
+	return configured
 }

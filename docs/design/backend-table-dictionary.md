@@ -3,7 +3,7 @@
 状态：**设计基线；业务边界已确认，不是 migration 或已实施的 schema。**
 见 [ADR-0006](../adr/0006-tenant-hierarchy-and-redis-session.md)、[设计说明](tenant-and-session-revision.md)及[一致性契约](backend-consistency.md)。26 张 PostgreSQL 候选表按垂直功能增量落地；数值上限、索引和恢复步骤为工程基线，仍须实现验证。
 
-当前首个登录切片已通过显式 migration 实现 Tenant/Org 最小身份、role/user、config_revision 和迁移账本；不是本文 26 表全部落地，Org 治理字段也尚未加入。实际 SQL 见 [0001](../../internal/infrastructure/persistence/postgres/migrations/0001_admin_identity.sql)，启动与真实集成验收见[开发文档](../development.md)。
+当前认证切片已通过显式 migration 实现 Tenant/Org 最小身份、role/user、config_revision、改密管理事件和迁移账本；不是本文 26 表全部落地，Org 治理字段也尚未加入。实际 SQL 见 [0001](../../internal/infrastructure/persistence/postgres/migrations/0001_admin_identity.sql) 与 [0002](../../internal/infrastructure/persistence/postgres/migrations/0002_admin_events.sql)，启动与真实集成验收见[开发文档](../development.md)。
 
 ## 1. 通用约定
 

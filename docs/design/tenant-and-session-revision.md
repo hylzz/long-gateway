@@ -1,7 +1,7 @@
 # Tenant、部门树与登录会话设计
 
 日期：2026-12-20
-状态：设计基线；独立 Tenant、单部门账号、部门树、JWT + Redis 会话，以及管理范围/直属治理/禁用传播均获用户确认。未实施建表。
+状态：设计基线；独立 Tenant、单部门账号、部门树、JWT + Redis 会话，以及管理范围/直属治理/禁用传播均获用户确认。认证切片已按增量迁移实施；完整治理模型仍按任务推进。
 
 本页描述当前部门关系与登录会话协议，依据 [ADR-0003](../adr/0003-admin-identity-and-session.md) 和 [ADR-0006](../adr/0006-tenant-hierarchy-and-redis-session.md)。完整字段以[字典](backend-table-dictionary.md)为准，事务与恢复以[一致性契约](backend-consistency.md)为准；设计说明不代表运行验收。
 
@@ -56,8 +56,8 @@ V1 共 26 张候选 PostgreSQL 表，按垂直功能增量迁移；在线会话�
 | credential_version | 与 PostgreSQL 当前版本核对，改密/禁用后的旧会话不可再用 |
 | session_epoch | 与 PostgreSQL 权威登录代际核对，隔离 Redis 恢复前旧会话 |
 | issued_at、absolute_expires_at | 登录起点和固定会话截止时间 |
-| current_jti、current_token_issued_at/expires_at | 当前 token 代际和签发 claims，供幂等并发续签 |
-| previous_jti、previous_valid_until | 有界并发续签宽限，不能突破旧 JWT exp 或会话期限 |
+| current_jti、current_token_issued_at、token_expires_at | 当前 token 代际和签发 claims，供幂等并发续签 |
+| previous_jti、previous_issued_at、previous_expires_at、previous_valid_until | 有界并发续签宽限，不能突破旧 JWT exp 或会话期限 |
 
 TTL 不超过会话绝对有效期；会话缺失不能用 JWT 自动补建。用户会话索引仅作清理优化，不能成为失效的唯一依据；初版不必为“全端退出”扫描全库 Redis。
 
@@ -65,7 +65,9 @@ TTL 不超过会话绝对有效期；会话缺失不能用 JWT 自动补建。�
 
 管理请求：JWT 验签/时间 → Redis 原子读取有效 sid 与 jti → PG 当前账号/归属/凭证版本/登录代际及授权版本 → API 权限与 Tenant/Org/App 范围。JWT 中的角色、Tenant 或 Org 不可覆盖在线事实。各存储读取不是跨存储事务；写用例仍须在提交前重新检查安全状态，已通过校验的在途请求不保证回溯撤销。
 
-续签用 Redis 原子比较当前 jti 并更新代际，遇上一代并发请求只返回同一组当前 claims，不再次续签。登出删除 sid；重复退出幂等，Redis 错误不能假报已撤销成功。密码变更/禁用/软删先在 PostgreSQL 提交凭证版本，再尽力清理 Redis；清理失败不重新接受旧版本 token。
+续签用 Redis 原子比较完整会话快照并更新代际，遇上一代并发请求只返回同一组当前 claims，不再次续签。登出删除 sid；重复退出幂等，Redis 错误不能假报已撤销成功。密码变更/禁用/软删先在 PostgreSQL 提交凭证版本，再尽力清理 Redis；清理失败不重新接受旧版本 token。
+
+当前续签协议使用 `X-New-Token`、`X-New-Expires-At`（UTC RFC3339）响应头，控制面 CORS 自动暴露二者。默认临期窗口 5 分钟、上一代宽限最多 30 秒；宽限不超过旧 token 或绝对期限。改密、退出不自动续签。改密成功返回 204 后必须重新登录。
 
 ### Redis 状态回退
 

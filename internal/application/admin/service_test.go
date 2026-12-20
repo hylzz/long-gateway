@@ -62,7 +62,7 @@ func TestLoginOnlyReturnsTokenAfterRecheckAndSessionWrite(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			sessions := &sessionsStub{err: tc.sessionErr}
-			service := New(tc.repo, sessions, tokensStub{}, passwordsStub{tc.passwordOK}, 30*time.Minute, 12*time.Hour)
+			service := New(tc.repo, sessions, tokensStub{}, passwordsStub{tc.passwordOK}, 30*time.Minute, 12*time.Hour, 5*time.Minute)
 			token, _, err := service.Login(context.Background(), "admin", "password")
 			if err != tc.errorWant || sessions.created != tc.writes {
 				t.Fatalf("error=%v writes=%d", err, sessions.created)
@@ -78,11 +78,20 @@ func TestLoginOnlyReturnsTokenAfterRecheckAndSessionWrite(t *testing.T) {
 }
 
 func TestLoginWorkIsBounded(t *testing.T) {
-	service := New(repositoryStub{}, &sessionsStub{}, tokensStub{}, passwordsStub{}, time.Minute, time.Hour)
-	for i := 0; i < cap(service.loginSlots); i++ {
-		service.loginSlots <- struct{}{}
+	service := New(repositoryStub{}, &sessionsStub{}, tokensStub{}, passwordsStub{}, time.Minute, time.Hour, 10*time.Second)
+	for i := 0; i < cap(service.passwordSlots); i++ {
+		service.passwordSlots <- struct{}{}
 	}
 	if _, _, err := service.Login(context.Background(), "admin", "password"); err != domain.ErrBusy {
 		t.Fatalf("got %v", err)
 	}
 }
+
+func (r repositoryStub) ChangePassword(context.Context, domain.Identity, string, string, string) error {
+	return r.err
+}
+func (s *sessionsStub) Rotate(_ context.Context, _, next domain.Session) (domain.Session, error) {
+	return next, s.err
+}
+func (s *sessionsStub) Delete(context.Context, string, string) error { return s.err }
+func (p passwordsStub) Hash(string) (string, error)                  { return "hash", nil }

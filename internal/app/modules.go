@@ -149,6 +149,13 @@ var AdminModule = fx.Module("admin",
 		if err != nil {
 			return nil, err
 		}
+		renewBefore := 5 * time.Minute
+		if cfg.JWT.BufferTime != "" {
+			renewBefore, err = time.ParseDuration(cfg.JWT.BufferTime)
+		}
+		if err != nil || renewBefore < time.Second || renewBefore >= tokenTTL || renewBefore%time.Second != 0 {
+			return nil, fmt.Errorf("jwt.buffer-time must be a positive whole-second duration shorter than expires-time")
+		}
 		passwords, err := auth.NewPasswords()
 		if err != nil {
 			return nil, err
@@ -160,7 +167,7 @@ var AdminModule = fx.Module("admin",
 			return pginfra.BootstrapAdmin(ctx, pool, cfg.Admin.BootstrapUsername, cfg.Admin.BootstrapPassword)
 		}})
 		return adminapp.New(pginfra.NewAdminRepository(pool), redis.NewAdminSessions(client),
-			tokens, passwords, tokenTTL, sessionTTL), nil
+			tokens, passwords, tokenTTL, sessionTTL, renewBefore), nil
 	}),
 )
 

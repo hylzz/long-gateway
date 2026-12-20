@@ -25,14 +25,17 @@ func NewPasswords() (*Passwords, error) {
 	return &Passwords{dummy: hash}, err
 }
 
-// HashPassword 校验首次密码的字节范围后生成 bcrypt 哈希。
+// HashPassword 校验新设密码的字节范围后生成 bcrypt 哈希。
 func HashPassword(password string) (string, error) {
 	if !domain.ValidNewPassword(password) {
-		return "", fmt.Errorf("bootstrap password must contain 12 to 72 bytes")
+		return "", fmt.Errorf("password must contain 12 to 72 bytes")
 	}
 	hash, err := bcrypt.GenerateFromPassword([]byte(password), bcrypt.DefaultCost)
 	return string(hash), err
 }
+
+// Hash 验证新密码长度并生成 bcrypt 哈希，不保留明文。
+func (p *Passwords) Hash(password string) (string, error) { return HashPassword(password) }
 
 // Verify 不修改密码原文；空哈希使用虚拟账号成本并始终返回失败。
 func (p *Passwords) Verify(hash, password string) bool {

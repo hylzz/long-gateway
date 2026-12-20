@@ -2,7 +2,7 @@
 
 ## 启动
 
-使用 `go.mod` 声明的 Go 版本或更新版本。当前已实现健康检查、管理员初始化、登录和在线 profile；尚未实现模型代理、登出、续签、改密和角色/API 授权管理。
+使用 `go.mod` 声明的 Go 版本或更新版本。当前已实现健康检查、管理员初始化、登录、在线 profile、登出、自动续签和改密；尚未实现模型代理和角色/API 授权管理。
 
 不依赖数据库的最小启动方式：
 
@@ -35,12 +35,12 @@ make run
 
 ### 显式迁移与初始化
 
-- 首批 migration 建立 `meta.tenants`、`meta.orgs`、`auth.roles`、`auth.admin_users`、`meta.config_revision`，以及 `public.schema_migrations` 账本。Org 此时只有身份字段，治理字段随相关任务增量加入；没有 PostgreSQL 会话表。
+- 首批 migration 建立 `meta.tenants`、`meta.orgs`、`auth.roles`、`auth.admin_users`、`meta.config_revision`，以及 `public.schema_migrations` 账本；`0002` 加入 `audit.admin_events`，记录与改密同事务提交的安全事件。Org 此时只有身份字段，治理字段随相关任务增量加入；没有 PostgreSQL 会话表。
 - 迁移使用应用内嵌、带版本与 SHA-256 校验和的 SQL；同一固定连接获取/释放 advisory lock。每个版本的 DDL 和成功记录同事务提交，失败回滚，重复执行不重复建表。
 - 单次迁移上限 2 分钟，锁等待上限 5 秒，单语句上限 60 秒。失败时停止部署；检查连通性、权限、迁移账本和数据库状态后重试，不自动执行 down，也不能通过改写已执行脚本或账本校验和“修复”。
 - 普通启动只检查迁移版本/校验和，再初始化种子管理员，完成后才监听 HTTP。数据库比二进制旧、新或脚本校验不符时拒绝启动。生产迁移角色和运行角色应分离；运行角色需要读账本及访问本切片业务表，不需要 DDL 权限。
 - 默认种子名为 `admin`，可用 `LGW_ADMIN_BOOTSTRAP_USERNAME` 显式指定，部署后保持稳定。首次密码**只读取** `LGW_ADMIN_BOOTSTRAP_PASSWORD`，不读取 YAML 中的密码。使用 bcrypt，入口拒绝超过 72 字节的密码，不做截断。
-- 并发初始化只创建一份平台角色和账号；已有账号不覆盖密码、角色、强制改密或禁用/删除状态，重启不再要求初始密码。初始化后可从部署配置中移除该密码。首次账号默认 `must_change_password=true`，当前切片仍只提供登录和 profile，改密由下一任务交付。
+- 并发初始化只创建一份平台角色和账号；已有账号不覆盖密码、角色、强制改密或禁用/删除状态，重启不再要求初始密码。初始化后可从部署配置中移除该密码。首次账号默认 `must_change_password=true`，仅能查询 profile、修改密码和退出；完成改密后重新登录。
 
 ### 认证接口
 
@@ -48,12 +48,20 @@ make run
 |---|---|
 | `POST /admin/v1/auth/login` | JSON 包含 `username`、`password`；成功返回 `token`、`token_type=Bearer`、UTC `expires_at` |
 | `GET /admin/v1/auth/profile` | 使用 `Authorization: Bearer <token>`；返回当前 `id/username/nickname/role_id/scope/tenant_id/org_id/must_change_password` |
+| `POST /admin/v1/auth/logout` | Bearer 认证后删除当前 sid；成功 `204`，相同未过期 JWT 重复退出仍为 `204`，不要求 sid 存在 |
+| `PUT /admin/v1/auth/password` | Bearer + JSON `old_password`、`new_password`；成功 `204`，所有旧会话立即因凭证版本不符失效，必须重新登录 |
 | `/health`、`/v1/health`、`/admin/v1/ping` | 公开探针，不代表完整业务能力已交付 |
 
-登录请求体最多 4 KiB，用户名为 3–64 字符的小写 ASCII 标识；登录密码为 1–72 字节（新建密码为 12–72 字节）。并发密码验证最多 16 个，满载返回 `429 admin_login_busy`。这只是单实例资源保护，不替代后续部署层登录频率限制。
+登录、改密请求体最多 4 KiB，用户名为 3–64 字符的小写 ASCII 标识；登录密码为 1–72 字节（新建密码为 12–72 字节）。登录与改密共享单实例密码计算上限，最多 16 个，满载返回 `429 admin_login_busy`。这只是单实例资源保护，不替代后续部署层登录频率限制。
 
-JWT 固定 HS256，强制校验签名、issuer、audience、签发/过期时间和标识；不从 claims 获取当前角色或数据范围。默认 token 30 分钟、会话绝对期限 12 小时；当前尚无自动续签，token 到期须重新登录。会话先写 Redis 后才返回 token，所有 profile 请求在线核对 Redis 与 PG 的账号、归属、凭证版本及 epoch，响应不缓存。
+JWT 固定 HS256，强制校验签名、issuer、audience、签发/过期时间和标识；不从 claims 获取当前角色或数据范围。默认 token 30 分钟、会话绝对期限 12 小时；距 token 到期不超过 5 分钟时，受保护请求自动续签。会话先写 Redis 后才返回 token，所有 profile 请求在线核对 Redis 与 PG 的账号、归属、凭证版本及 epoch，响应不缓存。
 
+续签响应头为 `X-New-Token` 和 `X-New-Expires-At`（UTC RFC3339），CORS 两种放行策略均暴露这两个头。控制台收到续签头后替换凭证；并发请求复用同一代 JWT。上一代仅保留最多 30 秒宽限，且不能超过原 token 到期时间。新 token 截止不超过登录时固定的会话绝对期限，达到该期限必须重新登录；已经过期的 JWT 不允许续签。登录之外的请求不能补建丢失或已退出的 sid。退出与改密不触发续签。
+
+改密的新密码必须为 12–72 字节且与旧密码不同，原样保留空白。PG 事务在授权锁内复查当前身份和凭证，原子写入新哈希、清除强制改密标记、推进凭证/授权版本并写入 `admin.password_changed` 审计事件。审计不含密码及哈希；审计写入失败则整个变更回滚。提交后尽力删除当前 Redis sid，即使清理失败也返回改密成功，其他会话及残留 sid 均因在线版本核对失效。
+
+- 新旧密码不满足改密契约（含旧密码错误）：`400 invalid_request`。
+- 强制改密账号访问白名单外的受保护入口：`403 password_change_required`。
 - 用户名不存在、密码错误、账号禁用/删除、无效 JWT、会话缺失/过期：`401 invalid_admin_token`。
 - Redis/PG 不可用、会话数据损坏、无法确认持久代际：`503 admin_auth_unavailable`，不降级为仅 JWT 验签。
 - 账号属于一个部门，profile 返回的 `scope` 仅表示当前角色范围；本切片没有开放资源管理 API，不代表 Casbin/API 授权与部门子树查询已经实现。
@@ -76,7 +84,7 @@ go run ./cmd/admin -c configs/config.yaml -action invalidate-sessions
 - `.env.example` 是变量模板，程序不自动读取 `.env`；可复制后由 shell 或部署平台导入。
 - `system.addr` 必须包含端口，HTTP 超时不得为负数，CORS 模式必须是已支持的值。
 - YAML 中的 JWT 密钥为空，启用 PostgreSQL + Redis 后必须安全注入有效值；本地 PostgreSQL 示例密码不能用于生产。
-- `jwt.expires-time` 和 `jwt.session-time` 要求正整数秒，后者不能短于前者；`jwt.buffer-time` 暂未消费，随续签任务启用。
+- `jwt.expires-time` 和 `jwt.session-time` 要求正整数秒，后者不能短于前者；`jwt.buffer-time` 为续签窗口（未设置时默认 5 分钟），必须为正整数秒且小于 token 有效期。
 
 ## 热重载范围
 
@@ -111,7 +119,7 @@ git diff --check
 
 ### 真实 PostgreSQL + Redis 验收
 
-`internal/integration` 的基础设施测试默认跳过。显式提供一个**可清空**且名字以 `lgw_test_` 开头的独立数据库；测试会删除并重建该库中的 `auth`、`meta` 和迁移账本，绝不能指向业务库。Redis 只创建随机 sid 并在结束时删除对应键，不执行 `FLUSHDB`。
+`internal/integration` 的基础设施测试默认跳过。显式提供一个**可清空**且名字以 `lgw_test_` 开头的独立数据库；测试会删除并重建该库中的 `auth`、`meta`、`audit` 和迁移账本，绝不能指向业务库。Redis 只创建随机 sid 并在结束时删除对应键，不执行 `FLUSHDB`。
 
 以下示例沿用本机开发容器与角色：
 
@@ -128,4 +136,4 @@ git diff --check
 )
 ```
 
-Redis 需要认证时同时设置 `LGW_TEST_REDIS_PASSWORD`。该测试覆盖迁移失败回滚/并发/重复/校验和、初始化/重启不覆盖密码或复活账号、四 scope 归属约束、登录/profile、坏签名与过期、缺失/损坏会话、PG/Redis 失败、凭证版本及 epoch 失效，以及真实 Fx 启停。不会模拟 Redis 主从自动故障转移，也不替代后续登出/续签的竞争测试。
+Redis 需要认证时同时设置 `LGW_TEST_REDIS_PASSWORD`。该测试覆盖迁移失败回滚/并发/重复/校验和、初始化/重启不覆盖密码或复活账号、四 scope 归属约束、登录/profile、坏签名与过期、缺失/损坏会话、PG/Redis 失败、凭证版本及 epoch 失效，以及真实 Fx 启停。还覆盖两个服务实例并发续签、登出与续签竞争、旧 token 宽限、绝对期限、强制改密、并发改密、审计失败回滚及 Redis 清理失败后凭证失效。恢复测试通过写回已退出 sid 并推进 PG epoch 验证应用侧拒绝，不模拟 Redis 主从自动故障转移或生产入口门禁联动。

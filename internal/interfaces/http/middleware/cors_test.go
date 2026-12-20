@@ -105,3 +105,24 @@ func TestCORSWhitelistAllowsKnownOrigin(t *testing.T) {
 func staticCORS(cfg *config.CORS) gin.HandlerFunc {
 	return CORS(func() config.CORS { return *cfg })
 }
+
+func TestCORSSessionHeadersForAllModes(t *testing.T) {
+	for _, mode := range []string{config.CORSModeAllowAll, config.CORSModeStrictWhitelist} {
+		t.Run(mode, func(t *testing.T) {
+			r := gin.New()
+			r.Use(staticCORS(&config.CORS{Mode: mode, Whitelist: []config.CORSWhitelist{{AllowOrigin: "https://console.example", ExposeHeaders: "X-Custom,x-new-token"}}}))
+			r.GET("/admin/v1/auth/profile", func(c *gin.Context) { c.Status(200) })
+			req := httptest.NewRequest("GET", "/admin/v1/auth/profile", nil)
+			req.Header.Set("Origin", "https://console.example")
+			w := httptest.NewRecorder()
+			r.ServeHTTP(w, req)
+			exposed := strings.ToLower(w.Header().Get("Access-Control-Expose-Headers"))
+			if !strings.Contains(exposed, "x-new-token") || !strings.Contains(exposed, "x-new-expires-at") {
+				t.Fatal("missing renewal headers", exposed)
+			}
+			if mode == config.CORSModeStrictWhitelist && (!strings.Contains(exposed, "x-custom") || strings.Count(exposed, "x-new-token") != 1) {
+				t.Fatal("overwrote or duplicated existing expose headers", exposed)
+			}
+		})
+	}
+}

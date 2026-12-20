@@ -4,7 +4,10 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"github.com/gin-gonic/gin"
+	adminhttp "github.com/hylzz/long-gateway/internal/interfaces/http/admin"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -53,7 +56,7 @@ func TestAdminIntegration(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	exec(t, "DROP SCHEMA IF EXISTS auth CASCADE; DROP SCHEMA IF EXISTS meta CASCADE; DROP TABLE IF EXISTS public.schema_migrations")
+	exec(t, "DROP SCHEMA IF EXISTS audit CASCADE; DROP SCHEMA IF EXISTS auth CASCADE; DROP SCHEMA IF EXISTS meta CASCADE; DROP TABLE IF EXISTS public.schema_migrations")
 	client := goredis.NewClient(&goredis.Options{Addr: redisAddr, Password: os.Getenv("LGW_TEST_REDIS_PASSWORD"), ContextTimeoutEnabled: true})
 	t.Cleanup(func() { _ = client.Close() })
 	if err := client.Ping(ctx).Err(); err != nil {
@@ -80,6 +83,7 @@ func TestAdminIntegration(t *testing.T) {
 			"LGW_JWT_SIGNING_KEY":          strings.Repeat("s", 32),
 			"LGW_JWT_ISSUER":               "integration",
 			"LGW_JWT_EXPIRES_TIME":         "30m",
+			"LGW_JWT_BUFFER_TIME":          "5m",
 			"LGW_JWT_SESSION_TIME":         "12h",
 			"LGW_ADMIN_BOOTSTRAP_USERNAME": "admin",
 			"LGW_ADMIN_BOOTSTRAP_PASSWORD": "",
@@ -176,7 +180,7 @@ admin:
 			t.Fatal("startup accepted modified history")
 		}
 		// 仅在独立测试库内重建空模型，以恢复被故意破坏的测试账本。
-		exec(t, "DROP SCHEMA auth CASCADE; DROP SCHEMA meta CASCADE; DROP TABLE public.schema_migrations")
+		exec(t, "DROP SCHEMA IF EXISTS audit CASCADE; DROP SCHEMA auth CASCADE; DROP SCHEMA meta CASCADE; DROP TABLE public.schema_migrations")
 		if err := postgres.Migrate(ctx, pool); err != nil {
 			t.Fatal(err)
 		}
@@ -219,7 +223,7 @@ admin:
 	if err != nil {
 		t.Fatal(err)
 	}
-	service := application.New(postgres.NewAdminRepository(pool), cache.NewAdminSessions(client), tokens, passwords, tokenTTL, sessionTTL)
+	service := application.New(postgres.NewAdminRepository(pool), cache.NewAdminSessions(client), tokens, passwords, tokenTTL, sessionTTL, 5*time.Minute)
 	router := httpiface.NewRouter(httpiface.RouterParams{Config: cfg, Logger: zap.NewNop(), Admin: service})
 	request := func(t *testing.T, handler http.Handler, method, path, body, token string, status int) *httptest.ResponseRecorder {
 		t.Helper()
@@ -258,6 +262,227 @@ admin:
 		}
 		return result.Token
 	}
+	// 同一后端的两个实例共享在线状态，不依靠实例本地撤销缓存。
+	t.Run("session lifecycle across instances", func(t *testing.T) {
+		const user, oldPassword, newPassword = "session-user", "original session password", "replacement session password"
+		if err := postgres.BootstrapAdmin(ctx, pool, user, oldPassword); err != nil {
+			t.Fatal(err)
+		}
+		second := application.New(postgres.NewAdminRepository(pool), cache.NewAdminSessions(client), tokens, passwords, tokenTTL, sessionTTL, 5*time.Minute)
+		secondRouter := httpiface.NewRouter(httpiface.RouterParams{Config: cfg, Logger: zap.NewNop(), Admin: second})
+		router.GET("/admin/v1/restricted", adminhttp.Authenticate(service), func(c *gin.Context) { c.Status(204) })
+		raw := login(t, user, oldPassword)
+		c, _ := tokens.Parse(raw)
+		store := cache.NewAdminSessions(client)
+		request(t, router, "GET", "/admin/v1/restricted", "", raw, 403)
+		request(t, secondRouter, "POST", "/admin/v1/auth/logout", "", raw, 204)
+		request(t, router, "POST", "/admin/v1/auth/logout", "", raw, 204)
+		request(t, router, "GET", "/admin/v1/auth/profile", "", raw, 401)
+
+		// 构造临期凭证，不等待真实半小时；状态和签名仍由生产实现读写。
+		nearExpiry := func(t *testing.T, absoluteRemaining time.Duration) (string, domain.Session) {
+			t.Helper()
+			raw := login(t, user, oldPassword)
+			claims, _ := tokens.Parse(raw)
+			session, err := store.Get(ctx, claims.UserID, claims.SID)
+			if err != nil {
+				t.Fatal(err)
+			}
+			now := time.Now().UTC().Truncate(time.Second)
+			session.IssuedAt, session.TokenIssuedAt = now.Add(-29*time.Minute), now.Add(-29*time.Minute)
+			session.TokenExpiresAt = now.Add(time.Minute)
+			if absoluteRemaining > 0 {
+				session.AbsoluteExpiresAt = now.Add(absoluteRemaining)
+			}
+			claims.IssuedAt, claims.ExpiresAt = session.TokenIssuedAt, session.TokenExpiresAt
+			body, _ := json.Marshal(session)
+			if err := client.Set(ctx, cache.SessionKey(claims.UserID, claims.SID), body, time.Until(session.AbsoluteExpiresAt)).Err(); err != nil {
+				t.Fatal(err)
+			}
+			raw, err = tokens.Sign(claims)
+			if err != nil {
+				t.Fatal(err)
+			}
+			return raw, session
+		}
+		near, initial := nearExpiry(t, 0)
+		var wg sync.WaitGroup
+		responses := make(chan *httptest.ResponseRecorder, 16)
+		for i := 0; i < cap(responses); i++ {
+			wg.Add(1)
+			go func(i int) {
+				defer wg.Done()
+				r := router
+				if i%2 == 0 {
+					r = secondRouter
+				}
+				req := httptest.NewRequest("GET", "/admin/v1/auth/profile", nil)
+				req.Header.Set("Authorization", "Bearer "+near)
+				req.Header.Set("Origin", "https://console.example")
+				w := httptest.NewRecorder()
+				r.ServeHTTP(w, req)
+				responses <- w
+			}(i)
+		}
+		wg.Wait()
+		close(responses)
+		var renewed string
+		for w := range responses {
+			if w.Code != 200 || w.Header().Get("X-New-Token") == "" {
+				t.Fatalf("renewal failed: %d %s", w.Code, w.Body.String())
+			}
+			if renewed != "" && renewed != w.Header().Get("X-New-Token") {
+				t.Fatal("concurrent renewal produced different generations")
+			}
+			renewed = w.Header().Get("X-New-Token")
+			if !strings.Contains(w.Header().Get("Access-Control-Expose-Headers"), "X-New-Token") || w.Header().Get("X-New-Expires-At") == "" {
+				t.Fatal("missing renewal headers")
+			}
+		}
+		next, err := store.Get(ctx, initial.UserID, initial.SID)
+		if err != nil || next.JTI == initial.JTI || next.PreviousJTI != initial.JTI || !next.AbsoluteExpiresAt.Equal(initial.AbsoluteExpiresAt) {
+			t.Fatal("invalid rotation", err)
+		}
+		request(t, secondRouter, "GET", "/admin/v1/auth/profile", "", renewed, 200)
+		// 宽限结束只淘汰上一代；当前 JWT 继续有效。
+		next.PreviousValidUntil = time.Now().UTC().Add(-time.Second)
+		body, _ := json.Marshal(next)
+		if err := client.Set(ctx, cache.SessionKey(next.UserID, next.SID), body, time.Until(next.AbsoluteExpiresAt)).Err(); err != nil {
+			t.Fatal(err)
+		}
+		request(t, router, "GET", "/admin/v1/auth/profile", "", near, 401)
+		request(t, secondRouter, "GET", "/admin/v1/auth/profile", "", renewed, 200)
+		request(t, secondRouter, "POST", "/admin/v1/auth/logout", "", renewed, 204)
+		if _, err := store.Rotate(ctx, next, initial); !errors.Is(err, domain.ErrInvalid) {
+			t.Fatal("late renewal recreated logout", err)
+		}
+
+		// 同时触发退出和续签：无论谁先获得 Redis 原子执行权，最终都必须没有 sid。
+		for i := 0; i < 4; i++ {
+			racing, snapshot := nearExpiry(t, 0)
+			start := make(chan struct{})
+			renewResult := make(chan error, 1)
+			logoutResult := make(chan error, 1)
+			go func() { <-start; _, _, _, err := service.AuthenticateAndRenew(ctx, racing); renewResult <- err }()
+			go func() { <-start; logoutResult <- second.Logout(ctx, racing) }()
+			close(start)
+			if err := <-logoutResult; err != nil {
+				t.Fatal(err)
+			}
+			if err := <-renewResult; err != nil && !errors.Is(err, domain.ErrInvalid) {
+				t.Fatal(err)
+			}
+			if _, err := store.Get(ctx, snapshot.UserID, snapshot.SID); !errors.Is(err, domain.ErrInvalid) {
+				t.Fatal("logout lost race", err)
+			}
+			if _, err := second.Authenticate(ctx, racing); !errors.Is(err, domain.ErrInvalid) {
+				t.Fatal("logout replay accepted", err)
+			}
+		}
+
+		// 续签的截止严格封顶；到达绝对截止后，不再次轮换。
+		bounded, boundedSession := nearExpiry(t, 2*time.Minute)
+		w := request(t, router, "GET", "/admin/v1/auth/profile", "", bounded, 200)
+		boundedClaims, err := tokens.Parse(w.Header().Get("X-New-Token"))
+		if err != nil || !boundedClaims.ExpiresAt.Equal(boundedSession.AbsoluteExpiresAt) {
+			t.Fatal("absolute expiry extended", err)
+		}
+		w = request(t, secondRouter, "GET", "/admin/v1/auth/profile", "", w.Header().Get("X-New-Token"), 200)
+		if w.Header().Get("X-New-Token") != "" {
+			t.Fatal("rotated at absolute deadline")
+		}
+
+		// 已关闭的 Redis 必须显式失败，不能声称退出成功。
+		dead := goredis.NewClient(&goredis.Options{Addr: redisAddr})
+		_ = dead.Close()
+		unavailable := application.New(postgres.NewAdminRepository(pool), cache.NewAdminSessions(dead), tokens, passwords, tokenTTL, sessionTTL, 5*time.Minute)
+		if err := unavailable.Logout(ctx, renewed); !errors.Is(err, domain.ErrUnavailable) {
+			t.Fatal("logout hid dependency failure", err)
+		}
+
+		// 保存的旧会话即使恢复到 Redis，新 PG epoch 仍让两个实例拒绝它。
+		recoverToken := login(t, user, oldPassword)
+		recoverClaims, _ := tokens.Parse(recoverToken)
+		saved, _ := store.Get(ctx, recoverClaims.UserID, recoverClaims.SID)
+		request(t, router, "POST", "/admin/v1/auth/logout", "", recoverToken, 204)
+		if err := postgres.InvalidateAdminSessions(ctx, pool); err != nil {
+			t.Fatal(err)
+		}
+		if err := store.Create(ctx, saved); err != nil {
+			t.Fatal(err)
+		}
+		request(t, router, "GET", "/admin/v1/auth/profile", "", recoverToken, 401)
+		request(t, secondRouter, "GET", "/admin/v1/auth/profile", "", recoverToken, 401)
+
+		// 改密失败不更改密码/版本；成功时即便 Redis 清理失败，所有旧会话也失效。
+		current := login(t, user, oldPassword)
+		another := login(t, user, oldPassword)
+		changeBody := func(old, new string) string {
+			b, _ := json.Marshal(map[string]string{"old_password": old, "new_password": new})
+			return string(b)
+		}
+		request(t, router, "PUT", "/admin/v1/auth/password", changeBody("wrong password", newPassword), current, 400)
+		request(t, router, "PUT", "/admin/v1/auth/password", changeBody(oldPassword, "short"), current, 400)
+		request(t, router, "PUT", "/admin/v1/auth/password", changeBody(oldPassword, oldPassword), current, 400)
+		exec(t, "ALTER TABLE audit.admin_events ADD CONSTRAINT reject_password_test CHECK (action <> 'admin.password_changed')")
+		request(t, router, "PUT", "/admin/v1/auth/password", changeBody(oldPassword, newPassword), current, 503)
+		exec(t, "ALTER TABLE audit.admin_events DROP CONSTRAINT reject_password_test")
+		request(t, secondRouter, "GET", "/admin/v1/auth/profile", "", current, 200)
+		failedCleanup := application.New(postgres.NewAdminRepository(pool), deleteFailure{store}, tokens, passwords, tokenTTL, sessionTTL, 5*time.Minute)
+		changeRouter := httpiface.NewRouter(httpiface.RouterParams{Config: cfg, Logger: zap.NewNop(), Admin: failedCleanup})
+		request(t, changeRouter, "PUT", "/admin/v1/auth/password", changeBody(oldPassword, newPassword), current, 204)
+		for _, token := range []string{current, another} {
+			request(t, router, "GET", "/admin/v1/auth/profile", "", token, 401)
+			request(t, secondRouter, "GET", "/admin/v1/auth/profile", "", token, 401)
+		}
+		cc, _ := tokens.Parse(current)
+		if _, err := store.Get(ctx, cc.UserID, cc.SID); err != nil {
+			t.Fatal("test did not preserve failed-cleanup session", err)
+		}
+		newToken := login(t, user, newPassword)
+		request(t, router, "GET", "/admin/v1/restricted", "", newToken, 204)
+		var events int
+		if err := pool.QueryRow(ctx, `SELECT count(*) FROM audit.admin_events WHERE actor_user_id=$1 AND action='admin.password_changed'
+		AND NOT (before_safe::text LIKE '%password_hash%' OR after_safe::text LIKE '%password_hash%')`, c.UserID).Scan(&events); err != nil || events != 1 {
+			t.Fatal("missing atomic safe audit", events, err)
+		}
+		// 两个请求使用相同旧密码并发改密，只允许一次持久提交。
+		results := make(chan error, 2)
+		start := make(chan struct{})
+		for _, svc := range []*application.Service{service, second} {
+			go func(svc *application.Service) {
+				<-start
+				results <- svc.ChangePassword(ctx, newToken, newPassword, "final session password", "concurrent-password")
+			}(svc)
+		}
+		close(start)
+		successes := 0
+		for i := 0; i < 2; i++ {
+			err := <-results
+			if err == nil {
+				successes++
+			} else if !errors.Is(err, domain.ErrInvalid) && !errors.Is(err, domain.ErrPassword) {
+				t.Fatal(err)
+			}
+		}
+		if successes != 1 {
+			t.Fatalf("concurrent password commits: %d", successes)
+		}
+		// 重建服务保留仍有效的会话，但已删除或丢失的 sid 只能重新登录。
+		fresh := login(t, user, "final session password")
+		freshClaims, _ := tokens.Parse(fresh)
+		restarted := application.New(postgres.NewAdminRepository(pool), store, tokens, passwords, tokenTTL, sessionTTL, 5*time.Minute)
+		if _, err := restarted.Authenticate(ctx, fresh); err != nil {
+			t.Fatal("restart lost valid Redis session", err)
+		}
+		if err := store.Delete(ctx, freshClaims.UserID, freshClaims.SID); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := restarted.Authenticate(ctx, fresh); !errors.Is(err, domain.ErrInvalid) {
+			t.Fatal("restart revived missing session", err)
+		}
+	})
+
 	token := login(t, username, password)
 	claims, err := tokens.Parse(token)
 	if err != nil {
@@ -417,8 +642,8 @@ admin:
 		}
 		deadPool.Close()
 		for _, svc := range []*application.Service{
-			application.New(postgres.NewAdminRepository(pool), cache.NewAdminSessions(deadRedis), tokens, passwords, tokenTTL, sessionTTL),
-			application.New(postgres.NewAdminRepository(deadPool), cache.NewAdminSessions(client), tokens, passwords, tokenTTL, sessionTTL),
+			application.New(postgres.NewAdminRepository(pool), cache.NewAdminSessions(deadRedis), tokens, passwords, tokenTTL, sessionTTL, 5*time.Minute),
+			application.New(postgres.NewAdminRepository(deadPool), cache.NewAdminSessions(client), tokens, passwords, tokenTTL, sessionTTL, 5*time.Minute),
 		} {
 			broken := httpiface.NewRouter(httpiface.RouterParams{Config: cfg, Logger: zap.NewNop(), Admin: svc})
 			request(t, broken, "GET", "/admin/v1/auth/profile", "", token, 503)
@@ -474,6 +699,10 @@ func TestDisabledDependenciesRejectAuth(t *testing.T) {
 		{"GET", "/health", "", "", 200}, {"GET", "/admin/v1/ping", "", "", 200},
 		{"GET", "/admin/v1/auth/profile", "", "", 401}, {"GET", "/admin/v1/auth/profile", "", "any-token", 503},
 		{"POST", "/admin/v1/auth/login", `{"username":"admin","password":"long enough password"}`, "", 503},
+		{"POST", "/admin/v1/auth/logout", "", "", 401},
+		{"POST", "/admin/v1/auth/logout", "", "any-token", 503},
+		{"PUT", "/admin/v1/auth/password", "{}", "", 401},
+		{"PUT", "/admin/v1/auth/password", "{}", "any-token", 503},
 	} {
 		req := httptest.NewRequest(tc.method, tc.path, bytes.NewBufferString(tc.body))
 		if tc.token != "" {
@@ -486,3 +715,8 @@ func TestDisabledDependenciesRejectAuth(t *testing.T) {
 		}
 	}
 }
+
+// deleteFailure 只模拟提交后清理失败，其他 Redis 操作仍使用真实实例。
+type deleteFailure struct{ domain.Sessions }
+
+func (deleteFailure) Delete(context.Context, string, string) error { return domain.ErrUnavailable }

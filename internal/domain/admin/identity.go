@@ -13,6 +13,8 @@ var (
 	ErrInvalid = errors.New("invalid admin token")
 	// ErrUnavailable 表示无法可信确认在线身份，调用方必须拒绝放行。
 	ErrUnavailable = errors.New("admin authentication unavailable")
+	// ErrPassword 表示新旧密码不满足修改契约。
+	ErrPassword = errors.New("invalid password change")
 	// ErrBusy 表示登录验证已达到并发上限。
 	ErrBusy = errors.New("admin login busy")
 )
@@ -76,16 +78,21 @@ func (a Account) Active() bool { return a.Status == "active" && a.DeletedAt == n
 
 // Session 是一次登录的可撤销状态；Redis 丢失时不允许凭 JWT 重建。
 type Session struct {
-	UserID            string    `json:"user_id"`             // 所属账号。
-	TenantID          *string   `json:"tenant_id"`           // 签发时的客户归属，须与在线值一致。
-	OrgID             *string   `json:"org_id"`              // 签发时的唯一部门归属。
-	SID               string    `json:"sid"`                 // 随机会话标识。
-	JTI               string    `json:"current_jti"`         // 当前 token 代际。
-	CredentialVersion int64     `json:"credential_version"`  // 签发时的凭证版本。
-	SessionEpoch      int64     `json:"session_epoch"`       // 签发时的全局登录代际。
-	IssuedAt          time.Time `json:"issued_at"`           // 登录起点 UTC。
-	AbsoluteExpiresAt time.Time `json:"absolute_expires_at"` // 会话绝对截止，不因续签推迟。
-	TokenExpiresAt    time.Time `json:"token_expires_at"`    // 当前 JWT 截止。
+	UserID             string    `json:"user_id"`                 // 所属账号。
+	TenantID           *string   `json:"tenant_id"`               // 签发时的客户归属，须与在线值一致。
+	OrgID              *string   `json:"org_id"`                  // 签发时的唯一部门归属。
+	SID                string    `json:"sid"`                     // 随机会话标识。
+	JTI                string    `json:"current_jti"`             // 当前 token 代际。
+	CredentialVersion  int64     `json:"credential_version"`      // 签发时的凭证版本。
+	SessionEpoch       int64     `json:"session_epoch"`           // 签发时的全局登录代际。
+	IssuedAt           time.Time `json:"issued_at"`               // 登录起点 UTC。
+	AbsoluteExpiresAt  time.Time `json:"absolute_expires_at"`     // 会话绝对截止，不因续签推迟。
+	TokenIssuedAt      time.Time `json:"current_token_issued_at"` // 当前 JWT 签发时间，与登录起点分离。
+	PreviousJTI        string    `json:"previous_jti"`            // 上一代标识，仅用于短暂并发宽限。
+	PreviousIssuedAt   time.Time `json:"previous_issued_at"`      // 上一代签发时间，防止 claims 混用。
+	PreviousExpiresAt  time.Time `json:"previous_expires_at"`     // 上一代原始截止时间。
+	PreviousValidUntil time.Time `json:"previous_valid_until"`    // 宽限截止，不突破旧 JWT 或会话截止。
+	TokenExpiresAt     time.Time `json:"token_expires_at"`        // 当前 JWT 截止。
 }
 
 // Claims 只携带凭证和会话标识，不能作为当前角色或数据范围依据。
@@ -101,12 +108,16 @@ type Claims struct {
 
 // Matches 同时校验 JWT、会话、当前账号的归属和失效版本。
 func (s Session) Matches(c Claims, a Account, now time.Time) bool {
-	return a.Active() && s.UserID == a.ID && c.UserID == a.ID &&
-		s.SID == c.SID && s.JTI == c.JTI &&
+	current := s.JTI == c.JTI && s.TokenIssuedAt.Equal(c.IssuedAt) && s.TokenExpiresAt.Equal(c.ExpiresAt)
+	previous := s.PreviousJTI != "" && s.PreviousJTI == c.JTI && now.Before(s.PreviousValidUntil) &&
+		s.PreviousIssuedAt.Equal(c.IssuedAt) && s.PreviousExpiresAt.Equal(c.ExpiresAt) &&
+		!s.PreviousValidUntil.After(s.PreviousExpiresAt) && !s.PreviousValidUntil.After(s.AbsoluteExpiresAt)
+	return (current || previous) && c.ExpiresAt.After(now) && !c.IssuedAt.After(now) && a.Active() && s.UserID == a.ID && c.UserID == a.ID &&
+		s.SID == c.SID &&
 		s.CredentialVersion == a.CredentialVersion && c.CredentialVersion == a.CredentialVersion &&
 		s.SessionEpoch == a.SessionEpoch && c.SessionEpoch == a.SessionEpoch &&
 		sameID(s.TenantID, a.TenantID) && sameID(s.OrgID, a.OrgID) &&
-		s.IssuedAt.Equal(c.IssuedAt) && s.TokenExpiresAt.Equal(c.ExpiresAt) &&
+		!s.TokenIssuedAt.Before(s.IssuedAt) && !s.TokenIssuedAt.After(now) && s.TokenExpiresAt.After(s.TokenIssuedAt) &&
 		!s.IssuedAt.After(now) && s.TokenExpiresAt.After(now) &&
 		s.AbsoluteExpiresAt.After(now) && !s.TokenExpiresAt.After(s.AbsoluteExpiresAt)
 }
@@ -119,12 +130,18 @@ func sameID(a, b *string) bool {
 type Repository interface {
 	ByUsername(context.Context, string) (Account, error)
 	ByID(context.Context, string) (Account, error)
+	// ChangePassword 在授权锁内复查身份、原哈希并原子提交改密、版本与安全审计。
+	ChangePassword(context.Context, Identity, string, string, string) error
 }
 
 // Sessions 提供有期限的在线状态；不存在与依赖故障必须可区分。
 type Sessions interface {
 	Create(context.Context, Session) error
 	Get(context.Context, string, string) (Session, error)
+	// Rotate 仅替换仍匹配的会话；竞争失败返回胜者，缺失时绝不重建。
+	Rotate(context.Context, Session, Session) (Session, error)
+	// Delete 幂等撤销指定 sid，不要求会话仍存在。
+	Delete(context.Context, string, string) error
 }
 
 // Tokens 封装成熟 JWT 实现，强制算法、签名、issuer 和时间校验。
@@ -136,4 +153,5 @@ type Tokens interface {
 // Passwords 校验密码；账号不存在时也执行等价成本的验证。
 type Passwords interface {
 	Verify(hash, password string) bool
+	Hash(password string) (string, error)
 }

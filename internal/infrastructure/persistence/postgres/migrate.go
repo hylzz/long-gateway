@@ -25,12 +25,16 @@ type migration struct {
 }
 
 func migrations() []migration {
-	const name = "0001_admin_identity.sql"
-	raw, err := migrationFiles.ReadFile("migrations/" + name)
-	if err != nil {
-		panic("embedded migration missing")
+	names := []string{"0001_admin_identity.sql", "0002_admin_events.sql"}
+	result := make([]migration, 0, len(names))
+	for i, name := range names {
+		raw, err := migrationFiles.ReadFile("migrations/" + name)
+		if err != nil {
+			panic("embedded migration missing")
+		}
+		result = append(result, migration{version: int64(i + 1), name: name, sql: string(raw), checksum: fmt.Sprintf("%x", sha256.Sum256(raw))})
 	}
-	return []migration{{version: 1, name: name, sql: string(raw), checksum: fmt.Sprintf("%x", sha256.Sum256(raw))}}
+	return result
 }
 
 type queryer interface {

@@ -14,6 +14,9 @@ import (
 	"github.com/hylzz/long-gateway/internal/infrastructure/auth"
 )
 
+// adminAuthLock 串行化管理员身份、凭证和后续授权写入；必须先于账号及版本行锁获取。
+const adminAuthLock int64 = 7264938102
+
 // AdminRepository 从 PG 在线读取身份及版本，不缓存账号安全状态。
 type AdminRepository struct{ pool *pgxpool.Pool }
 
@@ -83,7 +86,7 @@ func BootstrapAdmin(ctx context.Context, pool *pgxpool.Pool, username, password 
 	if _, err = tx.Exec(ctx, "SET LOCAL lock_timeout='5s'; SET LOCAL statement_timeout='15s'"); err != nil {
 		return err
 	}
-	if _, err = tx.Exec(ctx, "SELECT pg_advisory_xact_lock($1)", int64(7264938102)); err != nil {
+	if _, err = tx.Exec(ctx, "SELECT pg_advisory_xact_lock($1)", adminAuthLock); err != nil {
 		return err
 	}
 	if err = tx.QueryRow(ctx, "SELECT EXISTS (SELECT 1 FROM auth.admin_users WHERE username=$1)", username).Scan(&exists); err != nil {
@@ -124,4 +127,67 @@ func InvalidateAdminSessions(ctx context.Context, pool *pgxpool.Pool) error {
 		return fmt.Errorf("missing session epoch")
 	}
 	return nil
+}
+
+// ChangePassword 将凭证版本、强制改密标志、授权版本和无密文审计一起提交。
+func (r *AdminRepository) ChangePassword(ctx context.Context, expected domain.Identity, oldHash, newHash, requestID string) error {
+	tx, err := r.pool.Begin(ctx)
+	if err != nil {
+		return domain.ErrUnavailable
+	}
+	defer func() {
+		cleanup, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		_ = tx.Rollback(cleanup)
+	}()
+	// 与初始化及后续授权写入共享锁序：授权锁 → 账号行 → 配置版本行。
+	if _, err = tx.Exec(ctx, "SET LOCAL lock_timeout='3s'; SET LOCAL statement_timeout='3s'"); err != nil {
+		return domain.ErrUnavailable
+	}
+	if _, err = tx.Exec(ctx, "SELECT pg_advisory_xact_lock($1)", adminAuthLock); err != nil {
+		return domain.ErrUnavailable
+	}
+	current, err := scanAccount(tx.QueryRow(ctx, accountQuery+"WHERE u.id=$1 FOR UPDATE OF u", expected.ID))
+	if err != nil {
+		return err
+	}
+	// 事务内重查身份及凭证；epoch 在锁定版本行后再次检查，避免恢复门禁的并发推进。
+	if !current.Active() || current.PasswordHash != oldHash || !sameIdentity(current.Identity, expected) {
+		return domain.ErrInvalid
+	}
+	var epoch int64
+	if err = tx.QueryRow(ctx, "SELECT session_epoch FROM meta.config_revision WHERE id=1 FOR UPDATE").Scan(&epoch); err != nil {
+		return domain.ErrUnavailable
+	}
+	if epoch != expected.SessionEpoch {
+		return domain.ErrInvalid
+	}
+	if _, err = tx.Exec(ctx, `UPDATE auth.admin_users SET password_hash=$2, must_change_password=false,
+		credential_version=credential_version+1, version=version+1, updated_at=now() WHERE id=$1`, expected.ID, newHash); err != nil {
+		return domain.ErrUnavailable
+	}
+	if _, err = tx.Exec(ctx, "UPDATE meta.config_revision SET auth_version=auth_version+1,updated_at=now() WHERE id=1"); err != nil {
+		return domain.ErrUnavailable
+	}
+	if _, err = tx.Exec(ctx, `INSERT INTO audit.admin_events
+		(id,request_id,actor_user_id,actor_username,tenant_id,org_id,action,resource_type,resource_id,before_safe,after_safe)
+		VALUES ($1,$2,$3::uuid,$4,$5,$6,'admin.password_changed','admin_user',$3::text,
+		jsonb_build_object('must_change_password',$7::boolean), jsonb_build_object('must_change_password',false))`,
+		uuid.NewString(), requestID, expected.ID, expected.Username, expected.TenantID, expected.OrgID, expected.MustChangePassword); err != nil {
+		return domain.ErrUnavailable
+	}
+	if err = tx.Commit(ctx); err != nil {
+		return domain.ErrUnavailable
+	}
+	return nil
+}
+
+func sameIdentity(a, b domain.Identity) bool {
+	return a.ID == b.ID && a.RoleID == b.RoleID && a.Scope == b.Scope && a.CredentialVersion == b.CredentialVersion &&
+		a.SessionEpoch == b.SessionEpoch && a.AuthVersion == b.AuthVersion &&
+		sameOptionalID(a.TenantID, b.TenantID) && sameOptionalID(a.OrgID, b.OrgID)
+}
+
+func sameOptionalID(a, b *string) bool {
+	return a == nil && b == nil || a != nil && b != nil && *a == *b
 }
