@@ -9,6 +9,7 @@ import (
 )
 
 type repositoryStub struct {
+	domain.Repository
 	first   domain.Account
 	current domain.Account
 	err     error
@@ -62,7 +63,7 @@ func TestLoginOnlyReturnsTokenAfterRecheckAndSessionWrite(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			sessions := &sessionsStub{err: tc.sessionErr}
-			service := New(tc.repo, sessions, tokensStub{}, passwordsStub{tc.passwordOK}, 30*time.Minute, 12*time.Hour, 5*time.Minute)
+			service := NewAuthService(tc.repo, sessions, tokensStub{}, passwordsStub{tc.passwordOK}, 30*time.Minute, 12*time.Hour, 5*time.Minute)
 			token, _, err := service.Login(context.Background(), "admin", "password")
 			if err != tc.errorWant || sessions.created != tc.writes {
 				t.Fatalf("error=%v writes=%d", err, sessions.created)
@@ -78,7 +79,7 @@ func TestLoginOnlyReturnsTokenAfterRecheckAndSessionWrite(t *testing.T) {
 }
 
 func TestLoginWorkIsBounded(t *testing.T) {
-	service := New(repositoryStub{}, &sessionsStub{}, tokensStub{}, passwordsStub{}, time.Minute, time.Hour, 10*time.Second)
+	service := NewAuthService(repositoryStub{}, &sessionsStub{}, tokensStub{}, passwordsStub{}, time.Minute, time.Hour, 10*time.Second)
 	for i := 0; i < cap(service.passwordSlots); i++ {
 		service.passwordSlots <- struct{}{}
 	}
@@ -87,11 +88,56 @@ func TestLoginWorkIsBounded(t *testing.T) {
 	}
 }
 
-func (r repositoryStub) ChangePassword(context.Context, domain.Identity, string, string, string) error {
-	return r.err
-}
 func (s *sessionsStub) Rotate(_ context.Context, _, next domain.Session) (domain.Session, error) {
 	return next, s.err
 }
 func (s *sessionsStub) Delete(context.Context, string, string) error { return s.err }
 func (p passwordsStub) Hash(string) (string, error)                  { return "hash", nil }
+
+type accessSessions struct {
+	sessionsStub
+	session domain.Session
+	rotated int
+}
+
+func (s *accessSessions) Get(context.Context, string, string) (domain.Session, error) {
+	return s.session, nil
+}
+func (s *accessSessions) Rotate(_ context.Context, _, next domain.Session) (domain.Session, error) {
+	s.rotated++
+	s.session = next
+	return next, nil
+}
+
+type accessTokens struct {
+	tokensStub
+	claims domain.Claims
+}
+
+func (t accessTokens) Parse(string) (domain.Claims, error) { return t.claims, nil }
+
+func TestAccessAdmissionPreservesRenewalAndPasswordFlow(t *testing.T) {
+	for name, action := range map[string]domain.AuthAction{
+		"management denied": domain.AccessManagement, "profile allowed": domain.AccessProfile, "password without renewal": domain.AccessPassword,
+	} {
+		t.Run(name, func(t *testing.T) {
+			account := domain.Account{Identity: domain.Identity{ID: "user", CredentialVersion: 1, SessionEpoch: 1, MustChangePassword: true}, Status: "active"}
+			now := time.Now().UTC().Truncate(time.Second)
+			session := domain.NewSession(account, "sid", "first", now.Add(-time.Minute), 90*time.Second, time.Hour)
+			sessions := &accessSessions{session: session}
+			service := NewAuthService(repositoryStub{current: account}, sessions, accessTokens{claims: session.Claims()}, passwordsStub{}, 2*time.Minute, time.Hour, time.Minute)
+			_, token, _, err := service.AuthenticateAccess(context.Background(), "raw", action)
+			if action == domain.AccessManagement && err != domain.ErrPasswordRequired ||
+				action != domain.AccessManagement && err != nil {
+				t.Fatal("incorrect admission", err)
+			}
+			if action == domain.AccessPassword {
+				if token != "" || sessions.rotated != 0 {
+					t.Fatal("password flow renewed an immediately invalidated token")
+				}
+			} else if token != "signed-token" || sessions.rotated != 1 {
+				t.Fatal("successful renewal was lost on admission response")
+			}
+		})
+	}
+}

@@ -131,7 +131,31 @@ go run ./cmd/admin -c configs/config.yaml -action invalidate-sessions
 
 路由入口统一在 `internal/interfaces/http/router.go`，按探针、数据面 `/v1`、控制面 `/admin/v1` 及 `auth/admin-users/roles/apis/menus` 子组显式注册 HTTP 方法、路径、handler 和认证中间件。`internal/interfaces/http/admin/` 只处理请求，不再隐藏路由注册；新增管理接口还需同步权限目录迁移与路由契约测试。
 
-`AuthHandler` 由 `HTTPModule` 注册到 Fx，通过 `RouterParams` 注入，router 不创建 handler。关闭数据库依赖时仍提供 handler，由认证用例返回不可用；缺少 handler provider 则属于装配错误，不在 router 中回退构造。
+`AuthHandler`、`UserHandler`、`RoleHandler`、`MenuHandler`、`APIHandler` 由 `HTTPModule` 注册到 Fx，通过 `RouterParams` 注入，router 不创建 handler。每条路由直接绑定资源 handler 的具名方法，例如 `UserHandler.Create`、`RoleHandler.SetMenus`、`MenuHandler.Update`。关闭数据库依赖时仍提供 handler，由用例返回不可用；缺少 handler provider 则属于装配错误，不在 router 中回退构造。
+
+### 管理功能分层
+
+账号、角色、API 授权与菜单管理的调用链为：
+
+```text
+router → 资源 Handler → UserService / RoleService / MenuService / PermissionCatalog
+       → AuthorizationExecutor → AuthorizationTransactions.WithinTransaction
+       → 读取事实 → Domain Authority 校验/生成候选状态 → AuthorizationStore 写入
+       → 校验最后管理员 → 推进授权版本、写审计 → 提交
+```
+
+- **Interface**：解析路径、查询与 JSON，保留 PATCH 中未提供和显式 `null` 的区别，统一输出 HTTP 响应；不决定授权或业务状态。
+- **Application**：按资源组织用例：`UserService` 负责账号，`RoleService` 负责角色与角色授权，`MenuService` 负责菜单与导航，`PermissionCatalog` 负责 API 权限目录查询，`AuthService` 负责认证、会话与改密。`AuthorizationExecutor` 只复用事务与授权一致性流程，不提供资源业务入口。各服务提供 `CreateUser`、`SetRoleMenus` 等具名用例，决定读写事务边界，编排读取、领域检查、保存、版本与审计。`Operation` 仅用于输入校验、权限键及审计，不作为 HTTP 或仓储的通用分发入口。
+- **Domain**：维护角色委派、权限子集、身份归属、角色继承、内置资源保护、菜单关系与最后可用平台管理员等规则。领域产生账号数据范围，由 SQL 在读取时落实，不能先全量读取再过滤。
+- **Infrastructure**：实现事务和存储端口，执行 SQL、授权锁、条件版本更新、提交与回滚；不决定业务授权。仍使用 `pgx/v5 + pgxpool`，本次分层不改变数据库结构或 API 契约。
+
+### 身份与技术模块分层
+
+登录、续签、初始化、改密及恢复同样经 Application 用例执行。`Session` 与身份领域规则决定状态是否合法，Application 编排 PG/Redis/密码端口；初始化与改密不在 PG 仓储内执行业务流程。角色继承由领域 `PolicySnapshot` 校验，Casbin 只负责匹配；部门遍历由 PG 有界读取后交给领域校验完整性。
+
+路由为认证入口显式指定用例类别（身份、改密、管理）。首次改密准入在领域判断，中间件不靠比较路径维护业务白名单。改密使用不续签的认证流程，避免返回刚被失效的凭证。
+
+配置加载、DDL 迁移、日志、连接池、CORS 和 HTTP 生命周期仍分别保留在技术适配器/装配层，不添加空的领域服务。全项目逐项职责与一致性责任见[分层说明](architecture/layering.md)。
 
 ## 配置约定
 

@@ -136,14 +136,14 @@ var RedisModule = fx.Module("redis",
 
 // HTTPModule 提供路由和 HTTP 服务。
 var HTTPModule = fx.Module("http",
-	fx.Provide(adminhttp.NewAuthHandler),
+	fx.Provide(adminhttp.NewAuthHandler, adminhttp.NewUserHandler, adminhttp.NewRoleHandler, adminhttp.NewMenuHandler, adminhttp.NewAPIHandler),
 	fx.Provide(httpiface.NewRouter),
 	fx.Provide(server.New),
 )
 
 // AdminModule 提供在线认证；依赖关闭时只保留不可用接口，绝不开放匿名业务路由。
 var AdminModule = fx.Module("admin",
-	fx.Provide(func(lc fx.Lifecycle, cfg *config.Server, pool *pgxpool.Pool, client goredis.Cmdable) (*adminapp.Service, error) {
+	fx.Provide(func(lc fx.Lifecycle, cfg *config.Server, pool *pgxpool.Pool, client goredis.Cmdable) (*adminapp.AuthService, error) {
 		if pool == nil || client == nil {
 			return nil, nil
 		}
@@ -166,20 +166,27 @@ var AdminModule = fx.Module("admin",
 			if err := pginfra.CheckSchema(ctx, pool); err != nil {
 				return err
 			}
-			return pginfra.BootstrapAdmin(ctx, pool, cfg.Admin.BootstrapUsername, cfg.Admin.BootstrapPassword)
+			return adminapp.BootstrapAdmin(ctx, pginfra.NewAdminRepository(pool), passwords, cfg.Admin.BootstrapUsername, cfg.Admin.BootstrapPassword)
 		}})
-		return adminapp.New(pginfra.NewAdminRepository(pool), redis.NewAdminSessions(client),
+		return adminapp.NewAuthService(pginfra.NewAdminRepository(pool), redis.NewAdminSessions(client),
 			tokens, passwords, tokenTTL, sessionTTL, renewBefore), nil
-	}, func(pool *pgxpool.Pool, client goredis.Cmdable) (*adminapp.Management, error) {
+	}, func(pool *pgxpool.Pool, client goredis.Cmdable) *adminapp.AuthorizationExecutor {
 		if pool == nil || client == nil {
-			return nil, nil
+			return nil
+		}
+		return adminapp.NewAuthorizationExecutor(pginfra.NewAuthorizationRepository(pool), auth.NewPolicy)
+	}),
+	fx.Provide(func(executor *adminapp.AuthorizationExecutor) (*adminapp.UserService, error) {
+		if executor == nil {
+			return adminapp.NewUserService(nil, nil), nil
 		}
 		passwords, err := auth.NewPasswords()
 		if err != nil {
 			return nil, err
 		}
-		return adminapp.NewManagement(pginfra.NewManagementRepository(pool, auth.NewPolicy), passwords), nil
+		return adminapp.NewUserService(executor, passwords), nil
 	}),
+	fx.Provide(adminapp.NewRoleService, adminapp.NewMenuService, adminapp.NewPermissionCatalog),
 )
 
 // Modules 组合基础设施模块；调用方需通过 fx.Supply 提供配置文件路径字符串。

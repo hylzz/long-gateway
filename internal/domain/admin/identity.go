@@ -17,6 +17,8 @@ var (
 	ErrPassword = errors.New("invalid password change")
 	// ErrBusy 表示登录验证已达到并发上限。
 	ErrBusy = errors.New("admin login busy")
+	// ErrPasswordRequired 表示首次改密完成前不能进入普通管理用例。
+	ErrPasswordRequired = errors.New("password change required")
 )
 
 const (
@@ -130,8 +132,9 @@ func sameID(a, b *string) bool {
 type Repository interface {
 	ByUsername(context.Context, string) (Account, error)
 	ByID(context.Context, string) (Account, error)
-	// ChangePassword 在授权锁内复查身份、原哈希并原子提交改密、版本与安全审计。
-	ChangePassword(context.Context, Identity, string, string, string) error
+	ExistsUsername(context.Context, string) (bool, error)
+	// WithinIdentityTransaction 在授权锁与代际行锁内执行身份写用例，失败全部回滚。
+	WithinIdentityTransaction(context.Context, func(IdentityStore) error) error
 }
 
 // Sessions 提供有期限的在线状态；不存在与依赖故障必须可区分。

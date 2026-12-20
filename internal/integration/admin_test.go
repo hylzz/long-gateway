@@ -6,8 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"github.com/gin-gonic/gin"
-	adminhttp "github.com/hylzz/long-gateway/internal/interfaces/http/admin"
+
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -17,6 +16,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/gin-gonic/gin"
 	"github.com/golang-jwt/jwt/v5"
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -32,6 +32,7 @@ import (
 	cache "github.com/hylzz/long-gateway/internal/infrastructure/cache/redis"
 	"github.com/hylzz/long-gateway/internal/infrastructure/persistence/postgres"
 	httpiface "github.com/hylzz/long-gateway/internal/interfaces/http"
+	adminhttp "github.com/hylzz/long-gateway/internal/interfaces/http/admin"
 )
 
 // TestAdminIntegration 只允许显式指定的独立测试库，Redis 只清理本测试创建的随机会话键。
@@ -188,10 +189,10 @@ admin:
 	const username = "admin"
 	const password = "correct integration password"
 	t.Run("bootstrap requires secret and is idempotent", func(t *testing.T) {
-		if err := postgres.BootstrapAdmin(ctx, pool, username, ""); err == nil {
+		if err := bootstrapAdmin(ctx, pool, username, ""); err == nil {
 			t.Fatal("missing first password accepted")
 		}
-		concurrently(t, func() error { return postgres.BootstrapAdmin(ctx, pool, username, password) })
+		concurrently(t, func() error { return bootstrapAdmin(ctx, pool, username, password) })
 		var count int
 		if err := pool.QueryRow(ctx, "SELECT count(*) FROM auth.admin_users").Scan(&count); err != nil || count != 1 {
 			t.Fatal(count, err)
@@ -200,10 +201,10 @@ admin:
 		if err := pool.QueryRow(ctx, "SELECT password_hash FROM auth.admin_users WHERE username=$1", username).Scan(&before); err != nil {
 			t.Fatal(err)
 		}
-		if err := postgres.BootstrapAdmin(ctx, pool, username, ""); err != nil {
+		if err := bootstrapAdmin(ctx, pool, username, ""); err != nil {
 			t.Fatal(err)
 		}
-		if err := postgres.BootstrapAdmin(ctx, pool, username, "different bootstrap password"); err != nil {
+		if err := bootstrapAdmin(ctx, pool, username, "different bootstrap password"); err != nil {
 			t.Fatal(err)
 		}
 		if err := pool.QueryRow(ctx, "SELECT password_hash FROM auth.admin_users WHERE username=$1", username).Scan(&after); err != nil {
@@ -223,8 +224,8 @@ admin:
 	if err != nil {
 		t.Fatal(err)
 	}
-	service := application.New(postgres.NewAdminRepository(pool), cache.NewAdminSessions(client), tokens, passwords, tokenTTL, sessionTTL, 5*time.Minute)
-	router := httpiface.NewRouter(httpiface.RouterParams{AuthHandler: adminhttp.NewAuthHandler(service), Config: cfg, Logger: zap.NewNop(), Admin: service})
+	service := application.NewAuthService(postgres.NewAdminRepository(pool), cache.NewAdminSessions(client), tokens, passwords, tokenTTL, sessionTTL, 5*time.Minute)
+	router := httpiface.NewRouter(httpiface.RouterParams{UserHandler: adminhttp.NewUserHandler(nil), RoleHandler: adminhttp.NewRoleHandler(nil), MenuHandler: adminhttp.NewMenuHandler(nil), APIHandler: adminhttp.NewAPIHandler(nil), AuthHandler: adminhttp.NewAuthHandler(service), Config: cfg, Logger: zap.NewNop(), Admin: service})
 	request := func(t *testing.T, handler http.Handler, method, path, body, token string, status int) *httptest.ResponseRecorder {
 		t.Helper()
 		req := httptest.NewRequest(method, path, strings.NewReader(body))
@@ -265,12 +266,12 @@ admin:
 	// 同一后端的两个实例共享在线状态，不依靠实例本地撤销缓存。
 	t.Run("session lifecycle across instances", func(t *testing.T) {
 		const user, oldPassword, newPassword = "session-user", "original session password", "replacement session password"
-		if err := postgres.BootstrapAdmin(ctx, pool, user, oldPassword); err != nil {
+		if err := bootstrapAdmin(ctx, pool, user, oldPassword); err != nil {
 			t.Fatal(err)
 		}
-		second := application.New(postgres.NewAdminRepository(pool), cache.NewAdminSessions(client), tokens, passwords, tokenTTL, sessionTTL, 5*time.Minute)
-		secondRouter := httpiface.NewRouter(httpiface.RouterParams{AuthHandler: adminhttp.NewAuthHandler(second), Config: cfg, Logger: zap.NewNop(), Admin: second})
-		router.GET("/admin/v1/restricted", adminhttp.Authenticate(service), func(c *gin.Context) { c.Status(204) })
+		second := application.NewAuthService(postgres.NewAdminRepository(pool), cache.NewAdminSessions(client), tokens, passwords, tokenTTL, sessionTTL, 5*time.Minute)
+		secondRouter := httpiface.NewRouter(httpiface.RouterParams{UserHandler: adminhttp.NewUserHandler(nil), RoleHandler: adminhttp.NewRoleHandler(nil), MenuHandler: adminhttp.NewMenuHandler(nil), APIHandler: adminhttp.NewAPIHandler(nil), AuthHandler: adminhttp.NewAuthHandler(second), Config: cfg, Logger: zap.NewNop(), Admin: second})
+		router.GET("/admin/v1/restricted", adminhttp.Authenticate(service, domain.AccessManagement), func(c *gin.Context) { c.Status(204) })
 		raw := login(t, user, oldPassword)
 		c, _ := tokens.Parse(raw)
 		store := cache.NewAdminSessions(client)
@@ -395,7 +396,7 @@ admin:
 		// 已关闭的 Redis 必须显式失败，不能声称退出成功。
 		dead := goredis.NewClient(&goredis.Options{Addr: redisAddr})
 		_ = dead.Close()
-		unavailable := application.New(postgres.NewAdminRepository(pool), cache.NewAdminSessions(dead), tokens, passwords, tokenTTL, sessionTTL, 5*time.Minute)
+		unavailable := application.NewAuthService(postgres.NewAdminRepository(pool), cache.NewAdminSessions(dead), tokens, passwords, tokenTTL, sessionTTL, 5*time.Minute)
 		if err := unavailable.Logout(ctx, renewed); !errors.Is(err, domain.ErrUnavailable) {
 			t.Fatal("logout hid dependency failure", err)
 		}
@@ -405,7 +406,7 @@ admin:
 		recoverClaims, _ := tokens.Parse(recoverToken)
 		saved, _ := store.Get(ctx, recoverClaims.UserID, recoverClaims.SID)
 		request(t, router, "POST", "/admin/v1/auth/logout", "", recoverToken, 204)
-		if err := postgres.InvalidateAdminSessions(ctx, pool); err != nil {
+		if err := application.InvalidateSessions(ctx, postgres.NewAdminRepository(pool)); err != nil {
 			t.Fatal(err)
 		}
 		if err := store.Create(ctx, saved); err != nil {
@@ -428,8 +429,8 @@ admin:
 		request(t, router, "PUT", "/admin/v1/auth/password", changeBody(oldPassword, newPassword), current, 503)
 		exec(t, "ALTER TABLE audit.admin_events DROP CONSTRAINT reject_password_test")
 		request(t, secondRouter, "GET", "/admin/v1/auth/profile", "", current, 200)
-		failedCleanup := application.New(postgres.NewAdminRepository(pool), deleteFailure{store}, tokens, passwords, tokenTTL, sessionTTL, 5*time.Minute)
-		changeRouter := httpiface.NewRouter(httpiface.RouterParams{AuthHandler: adminhttp.NewAuthHandler(failedCleanup), Config: cfg, Logger: zap.NewNop(), Admin: failedCleanup})
+		failedCleanup := application.NewAuthService(postgres.NewAdminRepository(pool), deleteFailure{store}, tokens, passwords, tokenTTL, sessionTTL, 5*time.Minute)
+		changeRouter := httpiface.NewRouter(httpiface.RouterParams{UserHandler: adminhttp.NewUserHandler(nil), RoleHandler: adminhttp.NewRoleHandler(nil), MenuHandler: adminhttp.NewMenuHandler(nil), APIHandler: adminhttp.NewAPIHandler(nil), AuthHandler: adminhttp.NewAuthHandler(failedCleanup), Config: cfg, Logger: zap.NewNop(), Admin: failedCleanup})
 		request(t, changeRouter, "PUT", "/admin/v1/auth/password", changeBody(oldPassword, newPassword), current, 204)
 		for _, token := range []string{current, another} {
 			request(t, router, "GET", "/admin/v1/auth/profile", "", token, 401)
@@ -449,8 +450,8 @@ admin:
 		// 两个请求使用相同旧密码并发改密，只允许一次持久提交。
 		results := make(chan error, 2)
 		start := make(chan struct{})
-		for _, svc := range []*application.Service{service, second} {
-			go func(svc *application.Service) {
+		for _, svc := range []*application.AuthService{service, second} {
+			go func(svc *application.AuthService) {
 				<-start
 				results <- svc.ChangePassword(ctx, newToken, newPassword, "final session password", "concurrent-password")
 			}(svc)
@@ -471,7 +472,7 @@ admin:
 		// 重建服务保留仍有效的会话，但已删除或丢失的 sid 只能重新登录。
 		fresh := login(t, user, "final session password")
 		freshClaims, _ := tokens.Parse(fresh)
-		restarted := application.New(postgres.NewAdminRepository(pool), store, tokens, passwords, tokenTTL, sessionTTL, 5*time.Minute)
+		restarted := application.NewAuthService(postgres.NewAdminRepository(pool), store, tokens, passwords, tokenTTL, sessionTTL, 5*time.Minute)
 		if _, err := restarted.Authenticate(ctx, fresh); err != nil {
 			t.Fatal("restart lost valid Redis session", err)
 		}
@@ -585,7 +586,7 @@ admin:
 		exec(t, "UPDATE auth.admin_users SET status='disabled' WHERE username=$1", username)
 		request(t, router, "POST", "/admin/v1/auth/login", `{"username":"admin","password":"correct integration password"}`, "", 401)
 		request(t, router, "GET", "/admin/v1/auth/profile", "", token, 401)
-		if err := postgres.BootstrapAdmin(ctx, pool, username, password); err != nil {
+		if err := bootstrapAdmin(ctx, pool, username, password); err != nil {
 			t.Fatal(err)
 		}
 		var status string
@@ -593,14 +594,14 @@ admin:
 			t.Fatal("bootstrap revived account", err)
 		}
 		exec(t, "UPDATE auth.admin_users SET deleted_at=now() WHERE username=$1", username)
-		if err := postgres.BootstrapAdmin(ctx, pool, username, password); err != nil {
+		if err := bootstrapAdmin(ctx, pool, username, password); err != nil {
 			t.Fatal(err)
 		}
 		request(t, router, "GET", "/admin/v1/auth/profile", "", token, 401)
 		exec(t, "UPDATE auth.admin_users SET status='active',deleted_at=NULL,credential_version=credential_version+1 WHERE username=$1", username)
 		request(t, router, "GET", "/admin/v1/auth/profile", "", token, 401)
 		token = login(t, username, password)
-		if err := postgres.InvalidateAdminSessions(ctx, pool); err != nil {
+		if err := application.InvalidateSessions(ctx, postgres.NewAdminRepository(pool)); err != nil {
 			t.Fatal(err)
 		}
 		request(t, router, "GET", "/admin/v1/auth/profile", "", token, 401)
@@ -641,11 +642,11 @@ admin:
 			t.Fatal(err)
 		}
 		deadPool.Close()
-		for _, svc := range []*application.Service{
-			application.New(postgres.NewAdminRepository(pool), cache.NewAdminSessions(deadRedis), tokens, passwords, tokenTTL, sessionTTL, 5*time.Minute),
-			application.New(postgres.NewAdminRepository(deadPool), cache.NewAdminSessions(client), tokens, passwords, tokenTTL, sessionTTL, 5*time.Minute),
+		for _, svc := range []*application.AuthService{
+			application.NewAuthService(postgres.NewAdminRepository(pool), cache.NewAdminSessions(deadRedis), tokens, passwords, tokenTTL, sessionTTL, 5*time.Minute),
+			application.NewAuthService(postgres.NewAdminRepository(deadPool), cache.NewAdminSessions(client), tokens, passwords, tokenTTL, sessionTTL, 5*time.Minute),
 		} {
-			broken := httpiface.NewRouter(httpiface.RouterParams{AuthHandler: adminhttp.NewAuthHandler(svc), Config: cfg, Logger: zap.NewNop(), Admin: svc})
+			broken := httpiface.NewRouter(httpiface.RouterParams{UserHandler: adminhttp.NewUserHandler(nil), RoleHandler: adminhttp.NewRoleHandler(nil), MenuHandler: adminhttp.NewMenuHandler(nil), APIHandler: adminhttp.NewAPIHandler(nil), AuthHandler: adminhttp.NewAuthHandler(svc), Config: cfg, Logger: zap.NewNop(), Admin: svc})
 			request(t, broken, "GET", "/admin/v1/auth/profile", "", token, 503)
 			request(t, broken, "POST", "/admin/v1/auth/login", `{"username":"admin","password":"correct integration password"}`, "", 503)
 		}
@@ -691,7 +692,7 @@ func concurrently(t *testing.T, operation func() error) {
 
 // TestDisabledDependenciesRejectAuth 确保骨架模式保留探针但不会开启无认证业务入口。
 func TestDisabledDependenciesRejectAuth(t *testing.T) {
-	router := httpiface.NewRouter(httpiface.RouterParams{AuthHandler: adminhttp.NewAuthHandler(nil), Config: &config.Server{}, Logger: zap.NewNop()})
+	router := httpiface.NewRouter(httpiface.RouterParams{UserHandler: adminhttp.NewUserHandler(nil), RoleHandler: adminhttp.NewRoleHandler(nil), MenuHandler: adminhttp.NewMenuHandler(nil), APIHandler: adminhttp.NewAPIHandler(nil), AuthHandler: adminhttp.NewAuthHandler(nil), Config: &config.Server{}, Logger: zap.NewNop()})
 	for _, tc := range []struct {
 		method, path, body, token string
 		status                    int

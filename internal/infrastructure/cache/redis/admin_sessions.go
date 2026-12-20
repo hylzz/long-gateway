@@ -52,10 +52,11 @@ func decodeSession(raw []byte, err error, userID, sid string) (domain.Session, e
 		return domain.Session{}, domain.ErrUnavailable
 	}
 	var session domain.Session
-	if err := json.Unmarshal(raw, &session); err != nil || session.UserID != userID || session.SID != sid ||
-		session.JTI == "" || session.CredentialVersion < 1 || session.SessionEpoch < 1 ||
-		session.IssuedAt.IsZero() || session.TokenIssuedAt.IsZero() || session.TokenExpiresAt.IsZero() || session.AbsoluteExpiresAt.IsZero() {
+	if err := json.Unmarshal(raw, &session); err != nil {
 		return domain.Session{}, domain.ErrUnavailable
+	}
+	if err := session.CheckStoredIdentity(userID, sid); err != nil {
+		return domain.Session{}, err
 	}
 	return session, nil
 }

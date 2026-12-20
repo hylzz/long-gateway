@@ -8,6 +8,7 @@ import (
 	"os"
 	"time"
 
+	adminapp "github.com/hylzz/long-gateway/internal/application/admin"
 	configloader "github.com/hylzz/long-gateway/internal/infrastructure/config"
 	"github.com/hylzz/long-gateway/internal/infrastructure/persistence/postgres"
 )
@@ -47,7 +48,7 @@ func run() error {
 		if err := postgres.CheckSchema(ctx, pool); err != nil {
 			return fmt.Errorf("schema validation failed")
 		}
-		if err := postgres.InvalidateAdminSessions(ctx, pool); err != nil {
+		if err := adminapp.InvalidateSessions(ctx, postgres.NewAdminRepository(pool)); err != nil {
 			return fmt.Errorf("session epoch update failed; keep management traffic stopped")
 		}
 	}

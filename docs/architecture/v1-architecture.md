@@ -157,7 +157,9 @@ primary 调用
 
 ## 5. 模块边界
 
-模块按「可独立理解、可替换实现」切分。下图表示逻辑调用，不替代 DDD 的源码依赖规则：Repository port 在 Domain，Infrastructure 实现 port，Application 依赖抽象；不能据图让 Domain 反向依赖 pgx/Redis。菜单处理复用管理用例与授权事务；路由在 router.go 按组显式注册，AuthHandler 由 Fx 注入。
+模块按「可独立理解、可替换实现」切分。下图表示逻辑调用，不替代 DDD 的源码依赖规则：Repository port 在 Domain，Infrastructure 实现 port，Application 依赖抽象；不能据图让 Domain 反向依赖 pgx/Redis。账号、角色、API 授权与菜单管理由 Application 具名用例编排授权事务，Domain Authority 承担业务校验，Infrastructure 只落实读写、锁与提交。路由在 router.go 按组显式注册，直接绑定 AuthHandler/UserHandler/RoleHandler/MenuHandler/APIHandler 的具名方法，全部由 Fx 注入。
+
+登录、会话、初始化、改密与恢复遵守同一分层：Application 编排端口，Domain 维护状态和准入规则，PG/Redis/JWT/Casbin 只承担具体适配。配置、迁移、日志和 HTTP 生命周期保留技术职责。当前完整代码归属与例外理由见[分层说明](layering.md)。
 
 ```text
 ┌────────────────────────────────────────────────────────────┐
@@ -241,7 +243,7 @@ JWTAuth（固定算法/签名/时间）
 ```
 
 - 单角色、单 Tenant/部门归属（平台无归属），不等于只有本部门管理范围。四类范围按 PRD §5.2 与 ADR-0006，不从 JWT 旧角色、菜单或部门父子关系推导 API 权限。
-- 同 scope 角色继承由角色/API 关系加载为不可变策略快照，sub 为 RoleID；不维护独立可写 Casbin 策略表。Repository 强制范围，不只在 handler 过滤；最后可用平台管理员保护和委派检查在授权事务中完成。
+- 同 scope 角色继承由角色/API 关系加载为不可变策略快照，sub 为 RoleID；不维护独立可写 Casbin 策略表。Domain 决定数据范围，Repository 在 SQL 中强制范围，不只在 handler 过滤；最后可用平台管理员保护和委派规则由 Domain 判断，Application 保证检查与写入处于同一授权事务中。
 - 会话丢失/过期 401，PG/Redis 或可信登录代际不可确认 503；不回退纯 JWT。改密/禁用/软删先提交 PG 凭证版本，Redis 清理仅尽力；续签与登出不得重建已撤销 sid。
 - Redis 状态回退可能复活旧 sid；恢复先关管理认证，在 PG 推进 session_epoch 并确认全部实例在线核验后再开放。治理 generation/revision 重建是另一条流程，不能互相替代。
 - bootstrap 与显式迁移按[一致性契约 §6](../design/backend-consistency.md#6-迁移初始化与任务切片)执行；不打印密码，不在普通启动自动 DDL，不因重启重置已有账号。

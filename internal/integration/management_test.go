@@ -65,7 +65,7 @@ func newManagementHarness(t *testing.T) *managementHarness {
 	if err = postgres.Migrate(ctx, pool); err != nil {
 		t.Fatal(err)
 	}
-	if err = postgres.BootstrapAdmin(ctx, pool, "rbac-admin", startingPassword); err != nil {
+	if err = bootstrapAdmin(ctx, pool, "rbac-admin", startingPassword); err != nil {
 		t.Fatal(err)
 	}
 	cfg := &config.Server{JWT: config.JWT{SigningKey: strings.Repeat("k", 32), Issuer: "management-integration", ExpiresTime: "30m", SessionTime: "12h"}}
@@ -79,9 +79,9 @@ func newManagementHarness(t *testing.T) *managementHarness {
 		if err != nil {
 			t.Fatal(err)
 		}
-		svc := application.New(postgres.NewAdminRepository(pool), h.sessions, tokens, passwords, ttl, sessionTTL, 5*time.Minute)
-		manager := application.NewManagement(postgres.NewManagementRepository(pool, auth.NewPolicy), passwords)
-		h.routers[i] = httpiface.NewRouter(httpiface.RouterParams{AuthHandler: adminhttp.NewAuthHandler(svc), Config: cfg, Logger: zap.NewNop(), Admin: svc, Management: manager})
+		svc := application.NewAuthService(postgres.NewAdminRepository(pool), h.sessions, tokens, passwords, ttl, sessionTTL, 5*time.Minute)
+		executor := application.NewAuthorizationExecutor(postgres.NewAuthorizationRepository(pool), auth.NewPolicy)
+		h.routers[i] = httpiface.NewRouter(httpiface.RouterParams{AuthHandler: adminhttp.NewAuthHandler(svc), Config: cfg, Logger: zap.NewNop(), Admin: svc, UserHandler: adminhttp.NewUserHandler(application.NewUserService(executor, passwords)), RoleHandler: adminhttp.NewRoleHandler(application.NewRoleService(executor)), MenuHandler: adminhttp.NewMenuHandler(application.NewMenuService(executor)), APIHandler: adminhttp.NewAPIHandler(application.NewPermissionCatalog(executor))})
 	}
 	initial := h.login("rbac-admin", startingPassword)
 	h.call(0, "GET", "/admin/v1/admin-users", nil, initial, 403)

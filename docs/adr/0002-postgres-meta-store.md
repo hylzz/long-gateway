@@ -19,4 +19,4 @@ Status: Accepted
 ## Consequences
 
 - 正向：与 `docs/architecture/v1-architecture.md` §6 一致；SQL 显式约束 `tenant_id` 及部门/App 范围更直观；Compose/Helm 依赖更常见。
-- 负向：需要维护 schema/migration；骨架阶段仍无表，只提供连接池。
+- 负向：需要显式维护 schema/migration、数据映射及事务实现；不用 ORM 自动同步表结构。

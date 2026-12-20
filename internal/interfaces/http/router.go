@@ -11,7 +11,6 @@ import (
 	adminapp "github.com/hylzz/long-gateway/internal/application/admin"
 	domain "github.com/hylzz/long-gateway/internal/domain/admin"
 	adminhttp "github.com/hylzz/long-gateway/internal/interfaces/http/admin"
-	"github.com/hylzz/long-gateway/internal/interfaces/http/handler"
 	"github.com/hylzz/long-gateway/internal/interfaces/http/httperr"
 	"github.com/hylzz/long-gateway/internal/interfaces/http/middleware"
 )
@@ -20,12 +19,15 @@ import (
 type RouterParams struct {
 	fx.In
 
+	UserHandler *adminhttp.UserHandler // Fx 注入账号处理器。
+	RoleHandler *adminhttp.RoleHandler // Fx 注入角色及授权处理器。
+	MenuHandler *adminhttp.MenuHandler // Fx 注入菜单处理器。
+	APIHandler  *adminhttp.APIHandler  // Fx 注入权限目录处理器。
 	AuthHandler *adminhttp.AuthHandler // 由 HTTPModule 注入；依赖关闭时仍保留拒绝访问的处理器。
 	Config      *config.Server         // 只读启动配置，运行期间不原地修改。
 	Logger      *zap.Logger            // 请求日志与异常日志的输出器。
 	CORSConfig  func() config.CORS     `optional:"true"` // 返回当前只读 CORS 快照；允许省略。
-	Management  *adminapp.Management   `optional:"true"` // 账号/角色管理，关闭依赖时拒绝放行。
-	Admin       *adminapp.Service      `optional:"true"` // 依赖关闭时为空，认证接口仍拒绝放行。
+	Admin       *adminapp.AuthService  `optional:"true"` // 依赖关闭时为空，认证接口仍拒绝放行。
 }
 
 // NewRouter 装配数据面、控制面路由及统一错误响应。
@@ -48,12 +50,12 @@ func NewRouter(p RouterParams) *gin.Engine {
 	})
 
 	// 顶层健康检查供探针调用，不受控制面 CORS 策略限制。
-	r.GET("/health", handler.Health)
+	r.GET("/health", health)
 
 	// 数据面按前缀分组，后续单独挂载 Key 鉴权。
 	v1 := r.Group("/v1")
 	{
-		v1.GET("/health", handler.Health)
+		v1.GET("/health", health)
 	}
 
 	// 控制面只读取当前请求对应的配置快照，不修改共享配置。
@@ -64,52 +66,51 @@ func NewRouter(p RouterParams) *gin.Engine {
 	admin := r.Group("/admin/v1")
 	admin.Use(middleware.CORS(corsConfig))
 	{
-		admin.GET("/ping", handler.Ping)
+		admin.GET("/ping", ping)
 
 		{
 			auth := admin.Group("/auth")
 			auth.POST("/login", p.AuthHandler.Login)
 			// 退出独立验签，不要求 sid 存在，保留重复退出的幂等语义。
 			auth.POST("/logout", p.AuthHandler.Logout)
-			authenticated := auth.Group("", adminhttp.Authenticate(p.Admin))
-			authenticated.GET("/profile", p.AuthHandler.Profile)
-			authenticated.PUT("/password", p.AuthHandler.ChangePassword)
+			auth.GET("/profile", adminhttp.Authenticate(p.Admin, domain.AccessProfile), p.AuthHandler.Profile)
+			auth.PUT("/password", adminhttp.Authenticate(p.Admin, domain.AccessPassword), p.AuthHandler.ChangePassword)
 		}
 
 		// 业务路由共享在线认证；API 权限和数据范围仍在管理事务内检查。
-		protected := admin.Group("", adminhttp.Authenticate(p.Admin))
+		protected := admin.Group("", adminhttp.Authenticate(p.Admin, domain.AccessManagement))
 		{
 			users := protected.Group("/admin-users")
-			users.GET("", adminhttp.HandleManagement(p.Management, domain.ListUsers))
-			users.POST("", adminhttp.HandleManagement(p.Management, domain.CreateUser))
-			users.GET("/:id", adminhttp.HandleManagement(p.Management, domain.GetUser))
-			users.PATCH("/:id", adminhttp.HandleManagement(p.Management, domain.UpdateUser))
-			users.DELETE("/:id", adminhttp.HandleManagement(p.Management, domain.DeleteUser))
+			users.GET("", p.UserHandler.List)
+			users.POST("", p.UserHandler.Create)
+			users.GET("/:id", p.UserHandler.Get)
+			users.PATCH("/:id", p.UserHandler.Update)
+			users.DELETE("/:id", p.UserHandler.Delete)
 		}
 		{
 			roles := protected.Group("/roles")
-			roles.GET("", adminhttp.HandleManagement(p.Management, domain.ListRoles))
-			roles.POST("", adminhttp.HandleManagement(p.Management, domain.CreateRole))
-			roles.GET("/:id", adminhttp.HandleManagement(p.Management, domain.GetRole))
-			roles.PATCH("/:id", adminhttp.HandleManagement(p.Management, domain.UpdateRole))
-			roles.DELETE("/:id", adminhttp.HandleManagement(p.Management, domain.DeleteRole))
-			roles.GET("/:id/permissions", adminhttp.HandleManagement(p.Management, domain.GetPermissions))
-			roles.POST("/:id/permissions", adminhttp.HandleManagement(p.Management, domain.SetPermissions))
-			roles.GET("/:id/menus", adminhttp.HandleManagement(p.Management, domain.GetRoleMenus))
-			roles.POST("/:id/menus", adminhttp.HandleManagement(p.Management, domain.SetRoleMenus))
+			roles.GET("", p.RoleHandler.List)
+			roles.POST("", p.RoleHandler.Create)
+			roles.GET("/:id", p.RoleHandler.Get)
+			roles.PATCH("/:id", p.RoleHandler.Update)
+			roles.DELETE("/:id", p.RoleHandler.Delete)
+			roles.GET("/:id/permissions", p.RoleHandler.GetPermissions)
+			roles.POST("/:id/permissions", p.RoleHandler.SetPermissions)
+			roles.GET("/:id/menus", p.RoleHandler.GetMenus)
+			roles.POST("/:id/menus", p.RoleHandler.SetMenus)
 		}
 		{
 			menus := protected.Group("/menus")
-			menus.GET("", adminhttp.HandleManagement(p.Management, domain.ListMenus))
-			menus.GET("/current", adminhttp.HandleManagement(p.Management, domain.CurrentMenus))
-			menus.GET("/:id", adminhttp.HandleManagement(p.Management, domain.GetMenu))
-			menus.POST("", adminhttp.HandleManagement(p.Management, domain.CreateMenu))
-			menus.PATCH("/:id", adminhttp.HandleManagement(p.Management, domain.UpdateMenu))
-			menus.DELETE("/:id", adminhttp.HandleManagement(p.Management, domain.DeleteMenu))
+			menus.GET("", p.MenuHandler.List)
+			menus.GET("/current", p.MenuHandler.Current)
+			menus.GET("/:id", p.MenuHandler.Get)
+			menus.POST("", p.MenuHandler.Create)
+			menus.PATCH("/:id", p.MenuHandler.Update)
+			menus.DELETE("/:id", p.MenuHandler.Delete)
 		}
 		{
 			apis := protected.Group("/apis")
-			apis.GET("", adminhttp.HandleManagement(p.Management, domain.ListAPIs))
+			apis.GET("", p.APIHandler.List)
 		}
 	}
 	return r

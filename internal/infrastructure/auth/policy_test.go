@@ -52,7 +52,7 @@ func TestPolicyInheritanceIsScopedExactAndConcurrent(t *testing.T) {
 func TestPolicyInheritanceDepthBound(t *testing.T) {
 	data := domain.PolicyData{Version: 1, Permissions: []domain.Permission{{ID: "read", Path: "/read", Method: "GET"}},
 		Grants: []domain.RolePermission{{RoleID: "role-0", PermissionID: "read"}}}
-	for i := 0; i < maxRoleDepth; i++ {
+	for i := 0; i < domain.MaxRoleDepth; i++ {
 		role := domain.Role{ID: fmt.Sprintf("role-%d", i), Scope: "org"}
 		if i > 0 {
 			parent := fmt.Sprintf("role-%d", i-1)
@@ -64,7 +64,7 @@ func TestPolicyInheritanceDepthBound(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	last := fmt.Sprintf("role-%d", maxRoleDepth-1)
+	last := fmt.Sprintf("role-%d", domain.MaxRoleDepth-1)
 	if allowed, err := policy.Allows(last, "GET", "/read"); err != nil || !allowed {
 		t.Fatal("maximum supported inheritance denied", err)
 	}

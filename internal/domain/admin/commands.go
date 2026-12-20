@@ -1,7 +1,6 @@
 package admin
 
 import (
-	"context"
 	"errors"
 	"strings"
 	"time"
@@ -222,11 +221,6 @@ type GrantsView struct {
 	Version      int64    `json:"version"`                  // 替换权限时必须提交此版本。
 	DirectIDs    []string `json:"direct_permission_ids"`    // 直接授权。
 	EffectiveIDs []string `json:"effective_permission_ids"` // 包含同 scope 父角色继承权限。
-}
-
-// ManagementRepository 在同一事务内重查身份、授权与数据范围，并完成查询或敏感变更。
-type ManagementRepository interface {
-	Execute(context.Context, Identity, Command) (any, error)
 }
 
 // ValidID 只接受规范非零 UUID，避免外部输入进入 SQL 类型转换错误路径。

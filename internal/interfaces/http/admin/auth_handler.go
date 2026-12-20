@@ -20,11 +20,11 @@ const maxLoginBodyBytes = 4096
 
 // AuthHandler 处理认证请求；路由分组及中间件由上层 router 显式配置。
 type AuthHandler struct {
-	service *application.Service
+	service *application.AuthService
 }
 
 // NewAuthHandler 注入认证服务；服务关闭时仍由用例拒绝访问。
-func NewAuthHandler(service *application.Service) *AuthHandler {
+func NewAuthHandler(service *application.AuthService) *AuthHandler {
 	return &AuthHandler{service: service}
 }
 
@@ -49,36 +49,20 @@ func (h *AuthHandler) Profile(c *gin.Context) {
 }
 
 // Authenticate 校验 Bearer 与在线身份；以后新增的受保护接口必须复用此中间件并另加 API/数据范围授权。
-func Authenticate(service *application.Service) gin.HandlerFunc {
+func Authenticate(service *application.AuthService, action domain.AuthAction) gin.HandlerFunc {
 	return func(c *gin.Context) {
 		c.Header("Cache-Control", "no-store")
 		token, ok := bearer(c)
 		if !ok {
 			return
 		}
-		// 改密不续签，避免响应携带一枚刚被自己作废的 JWT。
-		var identity domain.Identity
-		var err error
-		if c.FullPath() == "/admin/v1/auth/password" {
-			identity, err = service.Authenticate(c.Request.Context(), token)
-		} else {
-			var renewed string
-			var expires time.Time
-			identity, renewed, expires, err = service.AuthenticateAndRenew(c.Request.Context(), token)
-			if err == nil && renewed != "" {
-				c.Header("X-New-Token", renewed)
-				c.Header("X-New-Expires-At", expires.Format(time.RFC3339))
-			}
+		identity, renewed, expires, err := service.AuthenticateAccess(c.Request.Context(), token, action)
+		if renewed != "" {
+			c.Header("X-New-Token", renewed)
+			c.Header("X-New-Expires-At", expires.Format(time.RFC3339))
 		}
 		if err != nil {
 			respondError(c, err)
-			return
-		}
-		// 强制改密仅允许身份、改密及退出操作。
-		if identity.MustChangePassword && c.FullPath() != "/admin/v1/auth/profile" &&
-			c.FullPath() != "/admin/v1/auth/password" && c.FullPath() != "/admin/v1/auth/logout" {
-			httperr.Respond(c, http.StatusForbidden, httperr.Error{
-				Code: "password_change_required", Message: "password change required", Type: "authentication_error"})
 			return
 		}
 		c.Set(identityKey, identity)
@@ -147,41 +131,4 @@ func (h *AuthHandler) ChangePassword(c *gin.Context) {
 		return
 	}
 	c.Status(http.StatusNoContent)
-}
-
-func respondError(c *gin.Context, err error) {
-	for _, failure := range []struct {
-		cause         error
-		status        int
-		code, message string
-	}{
-		{domain.ErrInput, http.StatusBadRequest, "invalid_request", "invalid admin request"},
-		{domain.ErrForbidden, http.StatusForbidden, "admin_permission_denied", "admin permission denied"},
-		{domain.ErrNotFound, http.StatusNotFound, "admin_resource_not_found", "admin resource not found"},
-		{domain.ErrConflict, http.StatusConflict, "admin_resource_conflict", "admin resource conflict"},
-	} {
-		if errors.Is(err, failure.cause) {
-			httperr.Respond(c, failure.status, httperr.Error{Code: failure.code, Message: failure.message, Type: "request_error"})
-			return
-		}
-	}
-
-	if errors.Is(err, domain.ErrPassword) {
-		httperr.BadRequest(c, "invalid password change")
-		return
-	}
-	if errors.Is(err, domain.ErrInvalid) {
-		c.Header("WWW-Authenticate", "Bearer")
-		httperr.Respond(c, http.StatusUnauthorized, httperr.Error{
-			Code: "invalid_admin_token", Message: "invalid admin credentials", Type: "authentication_error"})
-		return
-	}
-	if errors.Is(err, domain.ErrBusy) {
-		c.Header("Retry-After", "1")
-		httperr.Respond(c, http.StatusTooManyRequests, httperr.Error{
-			Code: "admin_login_busy", Message: "login temporarily busy", Type: "rate_limit_error"})
-		return
-	}
-	httperr.Respond(c, http.StatusServiceUnavailable, httperr.Error{
-		Code: "admin_auth_unavailable", Message: "admin authentication unavailable", Type: "server_error"})
 }

@@ -13,7 +13,7 @@ import (
 )
 
 func TestRouterGroupsPreserveRoutesAndAuthentication(t *testing.T) {
-	router := httpiface.NewRouter(httpiface.RouterParams{AuthHandler: adminhttp.NewAuthHandler(nil), Config: testConfig(), Logger: zap.NewNop()})
+	router := httpiface.NewRouter(httpiface.RouterParams{UserHandler: adminhttp.NewUserHandler(nil), RoleHandler: adminhttp.NewRoleHandler(nil), MenuHandler: adminhttp.NewMenuHandler(nil), APIHandler: adminhttp.NewAPIHandler(nil), AuthHandler: adminhttp.NewAuthHandler(nil), Config: testConfig(), Logger: zap.NewNop()})
 	expected := map[string]int{
 		"GET /health":                 http.StatusOK,
 		"GET /v1/health":              http.StatusOK,

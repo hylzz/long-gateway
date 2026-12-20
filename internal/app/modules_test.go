@@ -19,16 +19,28 @@ import (
 	"go.uber.org/fx"
 
 	"github.com/hylzz/long-gateway/internal/app"
+	adminapp "github.com/hylzz/long-gateway/internal/application/admin"
 	adminhttp "github.com/hylzz/long-gateway/internal/interfaces/http/admin"
 )
 
-func TestHTTPModuleProvidesAuthHandlerWithDisabledDependencies(t *testing.T) {
+func TestHTTPModuleProvidesHandlersWithDisabledDependencies(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "config.yaml")
 	saveConfig(t, path, configBody("allow-all", ""))
 	var handler *adminhttp.AuthHandler
-	_, server := newApp(t, path, fx.Populate(&handler))
-	if handler == nil {
-		t.Fatal("HTTP module did not provide auth handler")
+	var users *adminhttp.UserHandler
+	var roles *adminhttp.RoleHandler
+	var menus *adminhttp.MenuHandler
+	var apis *adminhttp.APIHandler
+	var userService *adminapp.UserService
+	var roleService *adminapp.RoleService
+	var menuService *adminapp.MenuService
+	var catalog *adminapp.PermissionCatalog
+	_, server := newApp(t, path, fx.Populate(&handler, &users, &roles, &menus, &apis, &userService, &roleService, &menuService, &catalog))
+	if handler == nil || users == nil || roles == nil || menus == nil || apis == nil {
+		t.Fatal("HTTP module did not provide all resource handlers")
+	}
+	if userService == nil || roleService == nil || menuService == nil || catalog == nil {
+		t.Fatal("admin module did not provide resource services")
 	}
 	// 关闭基础设施不等于缺少 handler；已装配的登录入口必须正常返回不可用。
 	request := httptest.NewRequest(http.MethodPost, "/admin/v1/auth/login",

@@ -27,7 +27,7 @@ func startTestServer(t *testing.T, cfg *config.Server) (baseURL string, shutdown
 	if err != nil {
 		t.Fatalf("failed to init logger: %v", err)
 	}
-	router := httpiface.NewRouter(httpiface.RouterParams{AuthHandler: adminhttp.NewAuthHandler(nil), Config: cfg, Logger: log})
+	router := httpiface.NewRouter(httpiface.RouterParams{UserHandler: adminhttp.NewUserHandler(nil), RoleHandler: adminhttp.NewRoleHandler(nil), MenuHandler: adminhttp.NewMenuHandler(nil), APIHandler: adminhttp.NewAPIHandler(nil), AuthHandler: adminhttp.NewAuthHandler(nil), Config: cfg, Logger: log})
 
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
