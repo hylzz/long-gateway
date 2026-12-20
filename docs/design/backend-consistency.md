@@ -1,7 +1,7 @@
 # V1 后端一致性、恢复与迁移契约
 
 日期：2026-12-20
-状态：设计基线；Tenant/部门树、管理范围、直属治理、禁用传播与 Redis 会话已确认，见 [ADR-0006](../adr/0006-tenant-hierarchy-and-redis-session.md)。账号/角色/API 授权及在线会话已实现，其余资源与数据面协议仍待实现验证，不是完整运行保证。
+状态：设计基线；Tenant/部门树、管理范围、直属治理、禁用传播与 Redis 会话已确认，见 [ADR-0006](../adr/0006-tenant-hierarchy-and-redis-session.md)。账号/角色/API 授权、菜单导航及在线会话已实现，其余资源与数据面协议仍待实现验证，不是完整运行保证。
 
 配套：[模型与 ER](backend-data-model.md)、[表结构字典](backend-table-dictionary.md)、[ADR-0003](../adr/0003-admin-identity-and-session.md)、[ADR-0004](../adr/0004-resource-lifecycle-and-governance-contracts.md)、[ADR-0005](../adr/0005-authority-and-recovery-boundaries.md)。
 
@@ -17,7 +17,9 @@
 
 角色树、角色授权、账号角色变更、负责人绑定与“最后一个可用平台管理员”检查在短授权事务中序列化；禁止删除、禁用、降权最后一个可用平台管理员。检查授权集合包含继承权限，不能只比较 scope 名称或角色名称。Tenant/Org 管理者只能在自身范围委派可委派且不超自身 API 权限的角色；Org 不可授予 tenant/platform scope，委派不能扩大成员的目标部门范围。菜单继承仅影响导航，不授予 API 权限。登录/改密等受控认证流程单独处理，不因缺少菜单/API 目录条目被锁死。
 
-当前账号/角色实现：每次管理操作在 PG 事务中完整加载并构建只读 Casbin 策略，不使用跨请求缓存或通知；读取使用 REPEATABLE READ 只读快照。写入使用 READ COMMITTED，在任何安全读取前取得共享授权 advisory lock，并锁定 config_revision 防止恢复命令并发推进 epoch。变更、有效权限全集检查、auth_version 递增与安全审计一并提交；失败全部回滚。App 负责人绑定、菜单和完整资源治理不在此切片，后续写用例必须遵守同一授权锁序；资源/版本行的组合锁顺序见 §1.4。
+当前账号/角色/菜单实现：每次管理操作在 PG 事务中完整加载并构建只读 Casbin 策略，不使用跨请求缓存或通知；读取使用 REPEATABLE READ 只读快照。写入使用 READ COMMITTED，在任何安全读取前取得共享授权 advisory lock，并锁定 config_revision 防止恢复命令并发推进 epoch。变更、有效权限全集检查、auth_version 递增与安全审计一并提交；失败全部回滚。App 负责人绑定和完整资源治理不在此切片，后续写用例必须遵守同一授权锁序；资源/版本行的组合锁顺序见 §1.4。
+
+菜单写入复用同一授权事务。菜单只影响导航；隐藏节点排除整个子树，未授权祖先 route=null，仅作容器。角色菜单替换和角色/API 修改共用 role.version；删除叶节点会级联删除关联并推进直接关联角色 version。0004 迁移与管理写入共享授权锁，若已有账号但升级后无完整平台管理员则整次迁移失败；不自动扩权自定义角色。种子只首次迁移写入，不随启动或重复迁移覆盖人工修改。
 
 ### 1.2 JWT + Redis 会话与续签
 

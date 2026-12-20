@@ -69,6 +69,22 @@ func (op Operation) Route() (method, path string) {
 		return "POST", "/admin/v1/roles/:id/permissions"
 	case ListAPIs:
 		return "GET", "/admin/v1/apis"
+	case ListMenus:
+		return "GET", "/admin/v1/menus"
+	case GetMenu:
+		return "GET", "/admin/v1/menus/:id"
+	case CreateMenu:
+		return "POST", "/admin/v1/menus"
+	case UpdateMenu:
+		return "PATCH", "/admin/v1/menus/:id"
+	case DeleteMenu:
+		return "DELETE", "/admin/v1/menus/:id"
+	case GetRoleMenus:
+		return "GET", "/admin/v1/roles/:id/menus"
+	case SetRoleMenus:
+		return "POST", "/admin/v1/roles/:id/menus"
+	case CurrentMenus:
+		return "GET", "/admin/v1/menus/current"
 	default:
 		return "", ""
 	}
@@ -174,6 +190,9 @@ type RoleChanges struct {
 
 // Command 是单个管理用例输入；Version 是所有更新/删除/整组授权替换的预期版本。
 type Command struct {
+	NewMenu       *NewMenu     // 仅用于创建导航菜单。
+	MenuChanges   *MenuChanges // 仅用于修改菜单。
+	MenuIDs       []string     // 角色菜单直接授权，显式 [] 清空。
 	Operation     Operation    // 固定用例标识，不能由 HTTP 请求任意指定。
 	ID            string       // 路由中的目标资源 UUID。
 	Version       int64        // 乐观更新版本，创建和查询时不使用。
@@ -237,11 +256,11 @@ func (c Command) Validate() error {
 		if c.Page < 1 || c.Page > 1000000 || c.PageSize < 1 || c.PageSize > 100 {
 			return ErrInput
 		}
-	case GetUser, GetRole, GetPermissions:
+	case GetUser, GetRole, GetPermissions, GetMenu, GetRoleMenus:
 		if !ValidID(c.ID) {
 			return ErrInput
 		}
-	case DeleteUser, DeleteRole, SetPermissions, UpdateUser, UpdateRole:
+	case DeleteUser, DeleteRole, SetPermissions, UpdateUser, UpdateRole, UpdateMenu, DeleteMenu, SetRoleMenus:
 		if !ValidID(c.ID) || c.Version < 1 {
 			return ErrInput
 		}
@@ -285,5 +304,5 @@ func (c Command) Validate() error {
 			seen[id] = true
 		}
 	}
-	return nil
+	return validateMenuCommand(c)
 }

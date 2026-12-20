@@ -503,9 +503,9 @@ Tenant
 | `GET /admin/v1/auth/profile`、`PUT /admin/v1/auth/password` | 当前在线身份、改密 |
 | `/admin/v1/admin-users` | 账号创建/列表/详情/修改/禁用/软删除 |
 | `/admin/v1/roles`、`/admin/v1/roles/{id}/permissions`、`GET /admin/v1/apis` | 角色、同 scope 继承与 API 权限分配/目录 |
-| `/admin/v1/menus`、角色菜单授权与当前账号可见菜单查询 | 菜单树及导航权限，与 API 授权独立 |
+| `/admin/v1/menus`、`/admin/v1/roles/{id}/menus`、`GET /admin/v1/menus/current` | 菜单树及导航权限，与 API 授权独立 |
 
-上述为入口和能力清单；未展开的单资源方法、菜单授权路径和续签响应头须在各切片固化测试，不根据参考项目虚构已上线契约。
+菜单隐藏作用于整个导航子树，但不撤销 API 权限；未授权祖先只作无路由的导航容器。默认导航为“系统管理”下的账号管理、角色管理、菜单管理，不预设未实现业务页。角色菜单沿同 scope 父角色继承，账号仍为单角色。当前 HTTP 契约、续签响应头与实现上限见[开发文档](../development.md)，菜单种子不随启动覆盖人工修改。
 
 ### 7.4 Usage API
 

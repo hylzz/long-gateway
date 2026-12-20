@@ -169,8 +169,8 @@ func TestManagementIntegration(t *testing.T) {
 	t.Run("catalog inputs builtin and optimistic versions", func(t *testing.T) {
 		h.t = t
 		h.call(0, "GET", "/admin/v1/admin-users", nil, "", 401)
-		catalog := decodeBody[domain.PageResult[domain.Permission]](t, h.call(0, "GET", "/admin/v1/apis", nil, h.rootToken, 200))
-		if catalog.Total != 13 {
+		catalog := decodeBody[domain.PageResult[domain.Permission]](t, h.call(0, "GET", "/admin/v1/apis?page_size=100", nil, h.rootToken, 200))
+		if catalog.Total != 21 {
 			t.Fatal("incorrect API directory", catalog.Total)
 		}
 		for _, p := range catalog.Items {
@@ -385,7 +385,7 @@ func TestManagementIntegration(t *testing.T) {
 		}
 		h.rootToken = h.login(username, changedPassword)
 		h.root = h.user(id)
-		catalog := decodeBody[domain.PageResult[domain.Permission]](t, h.call(0, "GET", "/admin/v1/apis", nil, h.rootToken, 200))
+		catalog := decodeBody[domain.PageResult[domain.Permission]](t, h.call(0, "GET", "/admin/v1/apis?page_size=100", nil, h.rootToken, 200))
 		ids := make([]string, 0, len(catalog.Items))
 		for _, p := range catalog.Items {
 			ids = append(ids, p.ID)

@@ -27,6 +27,8 @@ func TestRouterGroupsPreserveRoutesAndAuthentication(t *testing.T) {
 		domain.ListUsers, domain.GetUser, domain.CreateUser, domain.UpdateUser, domain.DeleteUser,
 		domain.ListRoles, domain.GetRole, domain.CreateRole, domain.UpdateRole, domain.DeleteRole,
 		domain.GetPermissions, domain.SetPermissions, domain.ListAPIs,
+		domain.ListMenus, domain.GetMenu, domain.CreateMenu, domain.UpdateMenu, domain.DeleteMenu,
+		domain.GetRoleMenus, domain.SetRoleMenus, domain.CurrentMenus,
 	} {
 		method, path := operation.Route()
 		expected[method+" "+path] = http.StatusUnauthorized

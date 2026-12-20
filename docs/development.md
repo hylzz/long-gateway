@@ -2,7 +2,7 @@
 
 ## 启动
 
-使用 `go.mod` 声明的 Go 版本或更新版本。当前已实现健康检查、管理员初始化、登录、在线 profile、登出、自动续签、改密，以及账号/角色/API 授权管理；尚未实现菜单、完整 Tenant/Org/App CRUD 和模型代理。
+使用 `go.mod` 声明的 Go 版本或更新版本。当前已实现健康检查、管理员初始化、登录、在线 profile、登出、自动续签、改密，以及账号/角色/API 授权、菜单与角色导航管理；尚未实现完整 Tenant/Org/App CRUD 和模型代理。
 
 不依赖数据库的最小启动方式：
 
@@ -35,7 +35,7 @@ make run
 
 ### 显式迁移与初始化
 
-- 首批 migration 建立 `meta.tenants`、`meta.orgs`、`auth.roles`、`auth.admin_users`、`meta.config_revision`，以及 `public.schema_migrations` 账本；`0002` 加入 `audit.admin_events`，`0003` 加入 `auth.api_permissions`、`auth.role_permissions` 和内置角色的初始授权。Org 此时只有身份字段，治理字段随相关任务增量加入；没有 PostgreSQL 会话表。
+- 首批 migration 建立 `meta.tenants`、`meta.orgs`、`auth.roles`、`auth.admin_users`、`meta.config_revision`，以及 `public.schema_migrations` 账本；`0002` 加入 `audit.admin_events`，`0003` 加入 `auth.api_permissions`、`auth.role_permissions` 和内置角色的初始授权；`0004` 加入 `auth.menus`、`auth.role_menus`、菜单 API 目录及首次导航种子。Org 此时只有身份字段，治理字段随相关任务增量加入；没有 PostgreSQL 会话表。
 - 迁移使用应用内嵌、带版本与 SHA-256 校验和的 SQL；同一固定连接获取/释放 advisory lock。每个版本的 DDL 和成功记录同事务提交，失败回滚，重复执行不重复建表。
 - 单次迁移上限 2 分钟，锁等待上限 5 秒，单语句上限 60 秒。失败时停止部署；检查连通性、权限、迁移账本和数据库状态后重试，不自动执行 down，也不能通过改写已执行脚本或账本校验和“修复”。
 - 普通启动只检查迁移版本/校验和，再初始化种子管理员，完成后才监听 HTTP。数据库比二进制旧、新或脚本校验不符时拒绝启动。生产迁移角色和运行角色应分离；运行角色需要读账本及访问本切片业务表，不需要 DDL 权限。
@@ -88,13 +88,34 @@ JWT 固定 HS256，强制校验签名、issuer、audience、签发/过期时间�
 列表参数 `page` 默认 1、上限 1,000,000；`page_size` 默认 20、上限 100。返回 `items/total/page/page_size`。创建返回 `201`，删除返回 `204`，其他成功返回 `200`。JSON 请求体上限 16 KiB；拒绝未知字段、重复/未知查询参数、非规范 UUID。角色 PATCH 省略 `parent_id` 保持原值，显式 `null` 清除继承；`default_router=""` 清除导航提示。更新、删除和授权替换都要求最新资源版本。
 
 - 平台在自身 API 权限内跨 Tenant；Tenant 管理员在本租户全部部门内操作，Org 管理员只限自身部门和子树。非平台只能委派 `delegatable=true`、不超出自身有效权限的角色；Org 不得委派 tenant/platform。账号用户名及 Tenant/Org 归属不可修改。App scope 账号没有本组管理能力，绑定 App 的资源授权随后续 App 功能实现。
-- 角色由平台统一维护，只允许同 scope 继承；内置角色不可删除、变更继承/可委派性或替换授权。`platform-admin` 初始拥有本组全部 13 个权限；`tenant-admin`、`org-admin` 初始拥有账号管理和目录读取权限，不拥有角色写权限；`app-owner` 不拥有本组权限。目录及内置授权由迁移维护，不能通过 API 任意创建权限路径。
+- 角色由平台统一维护，只允许同 scope 继承；内置角色不可删除、变更继承/可委派性或替换 API 授权（可调整其菜单授权）。`platform-admin` 初始拥有全部 21 个权限；`tenant-admin`、`org-admin` 初始拥有账号管理和目录读取权限，不拥有角色写权限；`app-owner` 仅拥有当前导航读取权限。目录及内置授权由迁移维护，不能通过 API 任意创建权限路径。
 - 每次操作从同一 PG 快照加载完整授权事实并构建只读 Casbin 策略，无跨请求策略缓存，也没有可独立写入的 `casbin_rule`。匹配精确的路由模板与 HTTP 方法，角色继承不扩大数据范围。变更提交后的新请求及其他实例直接读取新权限；加载失败返回 `503`，不回退旧策略。
 - 写入在全局授权锁内重新检查当前身份、权限、范围和资源版本；锁定配置版本行防止会话代际并发变化。检查变更后仍有至少一个 active、未删除且拥有完整目录有效权限的平台账号；失败返回 `409`。资源变更、授权版本递增和安全审计同事务提交；审计失败全部回滚。
 - 禁用、删除、角色调整或强制改密会递增账号凭证版本；重新启用不恢复旧 token。Redis 旧 sid 可留到 TTL 到期，但不能通过在线 PG 校验。昵称变更不使 token 失效。
 - 输入错误为 `400 invalid_request`；无权限或显式越界为 `403 admin_permission_denied`；不透明 ID 不存在或超出范围为 `404 admin_resource_not_found`；重名、版本过期、引用及安全约束冲突为 `409 admin_resource_conflict`。
 
 当前实现上限：1,024 个角色、256 个 API 权限、16,384 条直接授权；继承链最多 32 个角色；部门范围最多 32 层、10,000 节点。创建/授权超限拒绝写入，已有数据出现非法循环或加载超限时拒绝放行，不截断后授权。账号创建的密码计算并发上限为每实例 16；这是资源保护，不是生产登录限流。
+
+### 菜单与角色导航
+
+| 路由 | 行为 |
+|---|---|
+| `GET /admin/v1/menus` | 完整管理树，含隐藏节点；不分页，返回 `{items: [...]}` |
+| `POST /admin/v1/menus` | 创建：`code/title/parent_id/route/sort_order/hidden`；code 不可修改 |
+| `GET /admin/v1/menus/{id}` | 单节点详情 |
+| `PATCH /admin/v1/menus/{id}` | 提交 `version` 及要变更的字段；parent_id/route 缺失保持原值，显式 null 清空 |
+| `DELETE /admin/v1/menus/{id}?version=N` | 有子菜单返回 409；叶节点删除时级联清理角色菜单关联 |
+| `GET /admin/v1/roles/{id}/menus` | 返回 role_id、version、direct_menu_ids、effective_menu_ids |
+| `POST /admin/v1/roles/{id}/menus` | 用 `{version, menu_ids: [...]}` 整组替换直接菜单；显式 [] 清空，缺失/null/重复/未知 ID 拒绝 |
+| `GET /admin/v1/menus/current` | 当前账号可见导航树；仍需该 API 的独立权限 |
+
+- 菜单定义为全局资源。CRUD 和菜单分配仅限持有相应 API 权限的平台账号；角色修改仍检查目标有效 API 权限不超过操作者。Tenant/Org 只能读取可委派角色的菜单授权，不能修改；App 只能按权限读取自身导航。
+- 一个账号只有一个角色，菜单集合沿同 scope 父角色链取并集。当前导航补齐未授权祖先，标记 `container_only=true` 且 `route=null`；隐藏节点移除整个导航子树，空容器不返回。子菜单授权不授予父节点路由或任何 API 权限。允许直接调用已有权限的隐藏页面 API。
+- 兄弟节点按 sort_order、id 升序排列；叶节点 children 和空树 items 都为 []。整棵树最多 256 节点、32 层；角色菜单关联最多 16,384 条。非法父节点、循环和超深度拒绝，数据库已有坏图时返回 503，不截断返回。
+- route 只接受站内绝对路径（最多 256 字节），不接受外部地址、`//`、反斜杠、控制字符、URL 编码、点路径段、查询参数或 fragment。分组节点 route 可为 null。
+- 菜单修改与安全审计、auth_version 递增同事务完成。角色菜单与角色/API 修改共用角色 version；删除菜单时推进直接关联角色 version。菜单变化不使登录失效，提交后的新请求跨实例生效。
+- 首次种子为“系统管理 → 账号管理、角色管理、菜单管理”，页面路径分别为 `/system/admin-users`、`/system/roles`、`/system/menus`；这只定义导航，不代表前端已交付。内置 platform-admin 分配全部默认菜单，tenant-admin/org-admin 分配系统分组与账号/角色页，app-owner 默认无菜单。首次迁移后不再补回已删除种子，不覆盖人工标题、路径或授权。
+- 升级至 0004 前暂停管理流量，确保至少一个 active、未删除的平台账号使用内置 platform-admin（或有效继承它的角色）。若仅有自定义完整旧权限角色，先用升级前版本的账号管理 API 将一个有效平台账号改为内置 platform-admin，再登录确认并执行迁移。迁移不会静默扩权自定义角色；若升级后将没有完整管理员，则原子失败而不是留下不可管理状态。迁移成功后按需显式分配自定义角色的新 API 权限，并检查无权限前端页面的菜单展示。
 
 ### Redis 回退后的会话失效
 
@@ -108,7 +129,7 @@ go run ./cmd/admin -c configs/config.yaml -action invalidate-sessions
 
 ## 路由组织
 
-路由入口统一在 `internal/interfaces/http/router.go`，按探针、数据面 `/v1`、控制面 `/admin/v1` 及 `auth/admin-users/roles/apis` 子组显式注册 HTTP 方法、路径、handler 和认证中间件。`internal/interfaces/http/admin/` 只处理请求，不再隐藏路由注册；新增管理接口还需同步权限目录迁移与路由契约测试。
+路由入口统一在 `internal/interfaces/http/router.go`，按探针、数据面 `/v1`、控制面 `/admin/v1` 及 `auth/admin-users/roles/apis/menus` 子组显式注册 HTTP 方法、路径、handler 和认证中间件。`internal/interfaces/http/admin/` 只处理请求，不再隐藏路由注册；新增管理接口还需同步权限目录迁移与路由契约测试。
 
 `AuthHandler` 由 `HTTPModule` 注册到 Fx，通过 `RouterParams` 注入，router 不创建 handler。关闭数据库依赖时仍提供 handler，由认证用例返回不可用；缺少 handler provider 则属于装配错误，不在 router 中回退构造。
 
@@ -173,5 +194,7 @@ git diff --check
 ```
 
 Redis 需要认证时同时设置 `LGW_TEST_REDIS_PASSWORD`。该测试覆盖迁移失败回滚/并发/重复/校验和、初始化/重启不覆盖密码或复活账号、四 scope 归属约束、登录/profile、坏签名与过期、缺失/损坏会话、PG/Redis 失败、凭证版本及 epoch 失效，以及真实 Fx 启停。还覆盖两个服务实例并发续签、登出与续签竞争、旧 token 宽限、绝对期限、强制改密、并发改密、审计失败回滚及 Redis 清理失败后凭证失效。恢复测试通过写回已退出 sid 并推进 PG epoch 验证应用侧拒绝，不模拟 Redis 主从自动故障转移或生产入口门禁联动。
+
+菜单集成测试还覆盖 CRUD、显式 null PATCH、无效父节点/循环、跨实例乐观并发、单角色同 scope 菜单继承、隐藏子树与 API 权限独立、App 导航、范围拒绝、禁用会话、叶节点删除推进角色版本、审计失败回滚、重复迁移保留人工修改及删除，以及旧 schema 升级的完整平台管理员检查。
 
 账号/角色集成场景另覆盖 API 目录与实际路由一致性、乐观版本及引用冲突、Tenant/部门子树可见性、越权委派拒绝、同 scope 角色继承、跨实例撤权、审计失败后授权回滚、账号生命周期对旧 token 的影响，以及并发停用最后一个完整权限平台账号的保护。非法角色图、部门循环和策略存储不可用均拒绝访问；继承深度边界另有单元测试。上述测试不替代生产规模压测或自动故障转移演练。

@@ -95,6 +95,17 @@ func NewRouter(p RouterParams) *gin.Engine {
 			roles.DELETE("/:id", adminhttp.HandleManagement(p.Management, domain.DeleteRole))
 			roles.GET("/:id/permissions", adminhttp.HandleManagement(p.Management, domain.GetPermissions))
 			roles.POST("/:id/permissions", adminhttp.HandleManagement(p.Management, domain.SetPermissions))
+			roles.GET("/:id/menus", adminhttp.HandleManagement(p.Management, domain.GetRoleMenus))
+			roles.POST("/:id/menus", adminhttp.HandleManagement(p.Management, domain.SetRoleMenus))
+		}
+		{
+			menus := protected.Group("/menus")
+			menus.GET("", adminhttp.HandleManagement(p.Management, domain.ListMenus))
+			menus.GET("/current", adminhttp.HandleManagement(p.Management, domain.CurrentMenus))
+			menus.GET("/:id", adminhttp.HandleManagement(p.Management, domain.GetMenu))
+			menus.POST("", adminhttp.HandleManagement(p.Management, domain.CreateMenu))
+			menus.PATCH("/:id", adminhttp.HandleManagement(p.Management, domain.UpdateMenu))
+			menus.DELETE("/:id", adminhttp.HandleManagement(p.Management, domain.DeleteMenu))
 		}
 		{
 			apis := protected.Group("/apis")

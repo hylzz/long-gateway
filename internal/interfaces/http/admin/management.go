@@ -28,9 +28,9 @@ func HandleManagement(management *application.Management, operation domain.Opera
 			return
 		}
 		switch operation {
-		case domain.CreateUser, domain.CreateRole:
+		case domain.CreateUser, domain.CreateRole, domain.CreateMenu:
 			c.JSON(http.StatusCreated, result)
-		case domain.DeleteUser, domain.DeleteRole:
+		case domain.DeleteUser, domain.DeleteRole, domain.DeleteMenu:
 			c.Status(http.StatusNoContent)
 		default:
 			c.JSON(http.StatusOK, result)
@@ -62,7 +62,7 @@ func managementCommand(c *gin.Context, op domain.Operation) (domain.Command, err
 			command.OrgID = &value
 		}
 	}
-	if op == domain.DeleteRole || op == domain.DeleteUser {
+	if op == domain.DeleteRole || op == domain.DeleteUser || op == domain.DeleteMenu {
 		allowedQuery["version"] = true
 		version, err := strconv.ParseInt(c.Query("version"), 10, 64)
 		if err != nil {
@@ -76,6 +76,45 @@ func managementCommand(c *gin.Context, op domain.Operation) (domain.Command, err
 		}
 	}
 	switch op {
+	case domain.CreateMenu:
+		var input domain.NewMenu
+		if err := decodeManagement(c, &input); err != nil {
+			return command, err
+		}
+		command.NewMenu = &input
+	case domain.UpdateMenu:
+		var input struct {
+			Version   int64           `json:"version"`
+			ParentID  json.RawMessage `json:"parent_id"`
+			Title     *string         `json:"title"`
+			Route     json.RawMessage `json:"route"`
+			SortOrder *int            `json:"sort_order"`
+			Hidden    *bool           `json:"hidden"`
+		}
+		if err := decodeManagement(c, &input); err != nil {
+			return command, err
+		}
+		patch := &domain.MenuChanges{ParentSet: len(input.ParentID) > 0, RouteSet: len(input.Route) > 0, Title: input.Title, SortOrder: input.SortOrder, Hidden: input.Hidden}
+		if patch.ParentSet {
+			if err := json.Unmarshal(input.ParentID, &patch.ParentID); err != nil {
+				return command, err
+			}
+		}
+		if patch.RouteSet {
+			if err := json.Unmarshal(input.Route, &patch.Route); err != nil {
+				return command, err
+			}
+		}
+		command.MenuChanges, command.Version = patch, input.Version
+	case domain.SetRoleMenus:
+		var input struct {
+			Version int64    `json:"version"`
+			MenuIDs []string `json:"menu_ids"`
+		}
+		if err := decodeManagement(c, &input); err != nil {
+			return command, err
+		}
+		command.Version, command.MenuIDs = input.Version, input.MenuIDs
 	case domain.CreateUser:
 		var input struct {
 			domain.NewUser

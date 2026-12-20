@@ -105,7 +105,7 @@ func (r *ManagementRepository) execute(ctx context.Context, tx pgx.Tx, expected 
 		return nil, domain.ErrForbidden
 	}
 	m := &managementTx{tx: tx, actor: current, data: data, policy: policy, build: r.build}
-	if current.Scope == domain.ScopeApp {
+	if current.Scope == domain.ScopeApp && cmd.Operation != domain.CurrentMenus {
 		return nil, domain.ErrForbidden
 	}
 	if current.Scope == domain.ScopeOrg {
@@ -137,6 +137,10 @@ func (r *ManagementRepository) execute(ctx context.Context, tx pgx.Tx, expected 
 		return nil, err
 	}
 	resourceType := "role"
+	switch cmd.Operation {
+	case domain.CreateMenu, domain.UpdateMenu, domain.DeleteMenu:
+		resourceType = "menu"
+	}
 	if cmd.Operation == domain.CreateUser || cmd.Operation == domain.UpdateUser || cmd.Operation == domain.DeleteUser {
 		resourceType = "admin_user"
 	}
@@ -327,6 +331,8 @@ func (m *managementTx) dispatch(ctx context.Context, c domain.Command) (operatio
 		return m.getPermissions(c)
 	case domain.SetPermissions:
 		return m.setPermissions(ctx, c)
+	case domain.ListMenus, domain.GetMenu, domain.CreateMenu, domain.UpdateMenu, domain.DeleteMenu, domain.GetRoleMenus, domain.SetRoleMenus, domain.CurrentMenus:
+		return m.menuOperation(ctx, c)
 	case domain.ListAPIs:
 		return m.listAPIs(c)
 	default:

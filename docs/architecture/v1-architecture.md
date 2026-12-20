@@ -10,7 +10,7 @@
 | 最近修订 | 2026-12-20 |
 | 对应 PRD | [docs/prd/v1-prd.md](../prd/v1-prd.md) |
 
-本文描述逻辑架构、部署拓扑与模块边界。实现已通过 ADR-0001/0002 选择 DDD 四层、Fx 和 pgx；这些既有决定不再作为待选项。当前仓库主要为 HTTP/配置及 PG/Redis 连接骨架，业务认证、代理和业务表仍待垂直切片实现。
+本文描述逻辑架构、部署拓扑与模块边界。实现已通过 ADR-0001/0002 选择 DDD 四层、Fx 和 pgx；这些既有决定不再作为待选项。当前仓库已实现 HTTP/配置、PG/Redis 连接、在线管理员认证、账号/角色/API 权限与菜单导航管理；完整资源治理、模型代理与计量仍待垂直切片实现。
 
 ---
 
@@ -157,7 +157,7 @@ primary 调用
 
 ## 5. 模块边界
 
-模块按「可独立理解、可替换实现」切分。下图表示逻辑调用，不替代 DDD 的源码依赖规则：Repository port 在 Domain，Infrastructure 实现 port，Application 依赖抽象；不能据图让 Domain 反向依赖 pgx/Redis。
+模块按「可独立理解、可替换实现」切分。下图表示逻辑调用，不替代 DDD 的源码依赖规则：Repository port 在 Domain，Infrastructure 实现 port，Application 依赖抽象；不能据图让 Domain 反向依赖 pgx/Redis。菜单处理复用管理用例与授权事务；路由在 router.go 按组显式注册，AuthHandler 由 Fx 注入。
 
 ```text
 ┌────────────────────────────────────────────────────────────┐

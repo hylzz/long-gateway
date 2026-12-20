@@ -3,7 +3,7 @@
 状态：**设计基线；业务边界已确认，不是 migration 或已实施的 schema。**
 见 [ADR-0006](../adr/0006-tenant-hierarchy-and-redis-session.md)、[设计说明](tenant-and-session-revision.md)及[一致性契约](backend-consistency.md)。26 张 PostgreSQL 候选表按垂直功能增量落地；数值上限、索引和恢复步骤为工程基线，仍须实现验证。
 
-当前认证与授权切片已通过显式 migration 实现 Tenant/Org 最小身份、role/user、API 目录及角色授权、config_revision、安全管理事件和迁移账本；不是本文 26 表全部落地，菜单及 Org 治理字段也尚未加入。实际 SQL 见 [0001](../../internal/infrastructure/persistence/postgres/migrations/0001_admin_identity.sql)、[0002](../../internal/infrastructure/persistence/postgres/migrations/0002_admin_events.sql) 与 [0003](../../internal/infrastructure/persistence/postgres/migrations/0003_admin_permissions.sql)，接口、实现上限与真实集成验收见[开发文档](../development.md)。
+当前认证与授权切片已通过显式 migration 实现 Tenant/Org 最小身份、role/user、API 目录及角色授权、config_revision、安全管理事件和迁移账本；不是本文 26 表全部落地，Org 治理字段尚未加入；菜单定义与角色菜单关联已落地。实际 SQL 见 [0001](../../internal/infrastructure/persistence/postgres/migrations/0001_admin_identity.sql)、[0002](../../internal/infrastructure/persistence/postgres/migrations/0002_admin_events.sql)、[0003](../../internal/infrastructure/persistence/postgres/migrations/0003_admin_permissions.sql) 与 [0004](../../internal/infrastructure/persistence/postgres/migrations/0004_admin_menus.sql)，接口、实现上限与真实集成验收见[开发文档](../development.md)。
 
 ## 1. 通用约定
 
@@ -90,10 +90,10 @@ PostgreSQL 的 CHECK 不支持持续验证其他行/表；复合外键必须引�
 | title | varchar(128) / — | 展示名 |
 | route | varchar(256) NULL / NULL | 分组节点可空，仅限站内路由 |
 | sort_order | integer / 0 | 非负，相同序号以 id 稳定排序 |
-| hidden | boolean / false | 仅控制导航显示 |
+| hidden | boolean / false | 隐藏整个导航子树，不影响 API 权限或已授权页面的直接访问 |
 | created_at, updated_at, version | 通用约定 | 层级修改需事务检查无环 |
 
-约束/索引：不能引用自身；`INDEX(parent_id, sort_order, id)`。可见子节点所需祖先仅作为导航容器返回，不自动获得祖先对应 API 权限。
+约束/索引：不能引用自身；`INDEX(parent_id, sort_order, id)`。全局定义，仅平台按权限维护；最多 256 节点、32 层。可见子节点所需未授权祖先仅作为导航容器返回，route=null，不自动获得祖先路由或 API 权限。
 
 ### 2.6 `auth.role_menus`
 
@@ -103,7 +103,7 @@ PostgreSQL 的 CHECK 不支持持续验证其他行/表；复合外键必须引�
 | menu_id | uuid / — | FK → menus，CASCADE，仅删除导航关联 |
 | created_at | timestamptz / 当前时间 | 授予时间 |
 
-约束/索引：`PK(role_id, menu_id)`；`INDEX(menu_id)`。随角色继承读取菜单集合，不能由此产生 API 授权。
+约束/索引：`PK(role_id, menu_id)`；`INDEX(menu_id)`。沿同 scope 角色祖先链取菜单并集，不能由此产生 API 授权。整组替换使用角色 version；删除菜单级联清理关联时推进直接关联角色 version。
 
 ### 2.7 `auth.app_owners`
 
