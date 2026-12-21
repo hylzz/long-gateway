@@ -11,7 +11,7 @@ import (
 
 const testRoleID = "00000000-0000-4000-8000-000000000002"
 
-// memoryAuthorization 为事务编排测试提供最小内存存储；未实现的方法一旦被调用会立即失败。
+// memoryAuthorization 在内存中记录事务步骤并模拟回滚；未实现的方法被调用时立即失败，避免测试误用。
 type memoryAuthorization struct {
 	domain.AuthorizationStore
 	events      []string

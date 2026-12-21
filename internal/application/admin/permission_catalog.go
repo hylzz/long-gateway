@@ -6,12 +6,12 @@ import (
 	domain "github.com/hylzz/long-gateway/internal/domain/admin"
 )
 
-// PermissionCatalog 编排 API 权限目录查询，不承担角色授权或菜单维护。
+// PermissionCatalog 查询当前账号可见的 API 权限目录，不修改角色授权或菜单。
 type PermissionCatalog struct {
 	authorization *AuthorizationExecutor
 }
 
-// NewPermissionCatalog 注入授权事务执行器；执行器为空时用例返回不可用。
+// NewPermissionCatalog 创建权限目录查询服务；authorization 为 nil 时，查询返回不可用错误。
 func NewPermissionCatalog(authorization *AuthorizationExecutor) *PermissionCatalog {
 	return &PermissionCatalog{authorization: authorization}
 }

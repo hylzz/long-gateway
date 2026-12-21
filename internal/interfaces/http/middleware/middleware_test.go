@@ -10,7 +10,7 @@ import (
 	"go.uber.org/zap"
 )
 
-// Recovery middleware catches a panic and returns a 500 error envelope.
+// 验证 Recovery 捕获 panic 后返回统一格式的 500 响应。
 func TestRecoveryReturns500Envelope(t *testing.T) {
 	gin.SetMode(gin.TestMode)
 	r := gin.New()
@@ -42,7 +42,7 @@ func TestRecoveryReturns500Envelope(t *testing.T) {
 	}
 }
 
-// Recovery middleware does not interfere with normal requests.
+// 验证 Recovery 不改变正常请求的响应。
 func TestRecoveryPassesThrough(t *testing.T) {
 	gin.SetMode(gin.TestMode)
 	r := gin.New()
@@ -58,7 +58,7 @@ func TestRecoveryPassesThrough(t *testing.T) {
 	}
 }
 
-// RequestMeta generates a request id when the header is absent.
+// 验证缺少请求标识时 RequestMeta 会生成新标识。
 func TestRequestMetaGeneratesID(t *testing.T) {
 	gin.SetMode(gin.TestMode)
 	r := gin.New()
@@ -74,7 +74,7 @@ func TestRequestMetaGeneratesID(t *testing.T) {
 	}
 }
 
-// RequestMeta echoes an inbound request id.
+// 验证 RequestMeta 保留客户端传入的有效请求标识。
 func TestRequestMetaEchoesInboundID(t *testing.T) {
 	gin.SetMode(gin.TestMode)
 	r := gin.New()

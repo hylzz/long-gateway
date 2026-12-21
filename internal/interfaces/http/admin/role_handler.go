@@ -9,10 +9,10 @@ import (
 	domain "github.com/hylzz/long-gateway/internal/domain/admin"
 )
 
-// RoleHandler 只处理角色及授权的 HTTP 协议转换，不执行领域判断。
+// RoleHandler 解析角色及授权请求并输出响应；是否允许修改和授权由角色服务检查。
 type RoleHandler struct{ roles *application.RoleService }
 
-// NewRoleHandler 注入角色维护及角色的 API 权限、菜单授权。
+// NewRoleHandler 接收角色服务；传入 nil 时使用不可用服务，合法请求返回 503。
 func NewRoleHandler(service *application.RoleService) *RoleHandler {
 	if service == nil {
 		service = application.NewRoleService(nil)
@@ -56,7 +56,7 @@ func (h *RoleHandler) Create(c *gin.Context) {
 	respondResource(c, result, err, http.StatusCreated)
 }
 
-// Update 解析角色修改请求并保留父节点缺失语义。
+// Update 解析角色修改请求；未提供 parent_id 时保持原值，显式 null 时解除父角色继承。
 func (h *RoleHandler) Update(c *gin.Context) {
 	var input struct {
 		Version       int64           `json:"version"`

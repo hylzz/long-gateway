@@ -8,12 +8,12 @@ import (
 	domain "github.com/hylzz/long-gateway/internal/domain/admin"
 )
 
-// APIHandler 只处理API 权限目录的 HTTP 协议转换，不执行领域判断。
+// APIHandler 解析 API 权限目录查询并输出响应；可见权限范围由目录查询服务决定。
 type APIHandler struct {
 	permissions *application.PermissionCatalog
 }
 
-// NewAPIHandler 注入API 权限目录查询，不承担角色授权或菜单维护。
+// NewAPIHandler 接收权限目录查询服务；传入 nil 时使用不可用服务，合法请求返回 503。
 func NewAPIHandler(service *application.PermissionCatalog) *APIHandler {
 	if service == nil {
 		service = application.NewPermissionCatalog(nil)

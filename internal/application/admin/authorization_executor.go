@@ -9,19 +9,20 @@ import (
 
 const authorizationTimeout = 5 * time.Second
 
-// AuthorizationExecutor 维护受保护用例的授权事务边界，不提供资源业务入口。
-// 各资源服务共用此执行器，保证身份复查、授权、写入、版本推进与审计在同一事务内完成。
+// AuthorizationExecutor 统一执行账号、角色和菜单操作的权限检查与数据库事务。
+// 在同一事务内重新核对身份和权限，再执行具体操作；写操作还需检查最后管理员、
+// 更新授权版本并记录审计，任一步失败则回滚。具体业务操作由对应服务提供。
 type AuthorizationExecutor struct {
 	transactions domain.AuthorizationTransactions
 	build        domain.PolicyBuilder
 }
 
-// NewAuthorizationExecutor 注入事务端口与策略构建器，不缓存可过期的授权快照。
+// NewAuthorizationExecutor 接收数据库事务接口和权限策略构建函数；每次操作重新读取权限，不缓存旧权限。
 func NewAuthorizationExecutor(transactions domain.AuthorizationTransactions, build domain.PolicyBuilder) *AuthorizationExecutor {
 	return &AuthorizationExecutor{transactions: transactions, build: build}
 }
 
-// execute 校验用例输入并限定事务执行时间，业务动作由所属资源服务提供。
+// execute 检查请求参数并设置事务超时，再执行服务传入的具体操作。
 func (m *AuthorizationExecutor) execute(ctx context.Context, actor domain.Identity, command domain.Command, action authorizedAction) (any, error) {
 	if m == nil {
 		return nil, domain.ErrUnavailable
@@ -34,7 +35,7 @@ func (m *AuthorizationExecutor) execute(ctx context.Context, actor domain.Identi
 	return m.run(ctx, actor, command, action)
 }
 
-// authorizedResult 确认事务结果的类型，不向 HTTP 暴露任意类型执行入口。
+// authorizedResult 将事务执行结果转换为调用方声明的类型；执行失败或类型不符时返回零值和错误。
 func authorizedResult[T any](result any, err error) (T, error) {
 	var zero T
 	if err != nil {

@@ -8,10 +8,10 @@ import (
 	domain "github.com/hylzz/long-gateway/internal/domain/admin"
 )
 
-// UserHandler 只处理账号的 HTTP 协议转换，不执行领域判断。
+// UserHandler 解析账号管理请求并输出响应；权限、数据范围和账号状态由账号服务检查。
 type UserHandler struct{ users *application.UserService }
 
-// NewUserHandler 注入账号查询与变更；创建账号的密码计算在授权事务外完成。
+// NewUserHandler 接收账号服务；传入 nil 时使用不可用服务，合法请求返回 503。
 func NewUserHandler(service *application.UserService) *UserHandler {
 	if service == nil {
 		service = application.NewUserService(nil, nil)

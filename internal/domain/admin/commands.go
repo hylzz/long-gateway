@@ -12,15 +12,15 @@ import (
 var (
 	// ErrForbidden 表示当前 API 权限或数据范围不允许该操作。
 	ErrForbidden = errors.New("admin permission denied")
-	// ErrNotFound 对不存在和不在数据范围内的不透明资源采用相同响应。
+	// ErrNotFound 表示按资源 ID 和允许的数据范围未查到记录；不区分记录不存在还是无权访问。
 	ErrNotFound = errors.New("admin resource not found")
 	// ErrConflict 表示重名、引用、乐观版本或系统安全约束冲突。
 	ErrConflict = errors.New("admin resource conflict")
-	// ErrInput 表示输入未满足管理接口契约。
+	// ErrInput 表示请求参数的格式、取值或数量不符合管理接口要求。
 	ErrInput = errors.New("invalid admin request")
 )
 
-// Operation 是受控管理用例；权限目录使用相同的路由模板和 HTTP 方法。
+// Operation 标识查询账号、创建角色等具体管理操作；每个操作对应固定的 HTTP 方法和路由模板，用于检查 API 权限。
 type Operation string
 
 const (
@@ -39,7 +39,7 @@ const (
 	ListAPIs       Operation = "apis.list"
 )
 
-// Route 返回固定权限键，未知操作不能变成任意路由授权。
+// Route 返回该操作对应的 HTTP 方法和路由模板；未知操作返回两个空字符串。
 func (op Operation) Route() (method, path string) {
 	switch op {
 	case ListUsers:
@@ -89,7 +89,7 @@ func (op Operation) Route() (method, path string) {
 	}
 }
 
-// Writes 区分需要授权写锁和只读一致快照的操作。
+// Writes 根据操作的 HTTP 方法判断是否需要写事务；GET 使用只读事务，其他方法使用授权写锁。
 func (op Operation) Writes() bool { method, _ := op.Route(); return method != "GET" }
 
 // Permission 是版本化目录中的 API 权限，不接受客户端自行创建路径。
@@ -125,13 +125,13 @@ type ManagedUser struct {
 	UpdatedAt time.Time `json:"updated_at"` // 最近修改时间。
 }
 
-// RolePermission 是授权事实中的单个关系，不是独立 Casbin 持久策略。
+// RolePermission 记录角色直接关联的一个 API 权限；Casbin 根据这些关联构建策略，不单独保存另一份授权。
 type RolePermission struct {
 	RoleID       string // 直接获得授权的角色 UUID。
 	PermissionID string // 版本化 API 目录中的权限 UUID。
 }
 
-// PolicyData 是同一 PG 快照中的有界授权事实，加载后不再修改。
+// PolicyData 保存同一数据库事务读取的授权版本、角色、API 目录和直接权限关联；集合有数量上限，交给策略后不得修改。
 type PolicyData struct {
 	Version     int64            // 与快照中账号使用同一授权版本。
 	Roles       []Role           // 包括父角色的完整角色集合。
@@ -139,17 +139,17 @@ type PolicyData struct {
 	Grants      []RolePermission // 各角色直接授权，不含派生继承。
 }
 
-// Policy 提供不可变的当前版本授权；失败必须拒绝放行。
+// Policy 判断角色的 API 权限，并查询角色和有效权限；构建后只读，检查失败时不得放行。
 type Policy interface {
 	Allows(roleID, method, path string) (bool, error)
 	Role(id string) (Role, bool)
 	PermissionIDs(roleID string) []string
 }
 
-// PolicyBuilder 将单一持久事实构建为只读授权器；由装配层注入成熟 RBAC 实现。
+// PolicyBuilder 根据数据库读取的角色和权限构建只读策略；具体实现由 internal/app 创建并传入。
 type PolicyBuilder func(PolicyData) (Policy, error)
 
-// NewUser 定义账号创建契约；Password 只在应用层哈希，不进入持久层或响应。
+// NewUser 保存创建账号的参数；服务保存前清除 Password，仅将 PasswordHash 交给存储；密码及哈希不进入响应。
 type NewUser struct {
 	Username     string  `json:"username"`  // 全局唯一、删除后不复用。
 	Password     string  `json:"-"`         // 输入明文，不能记录或序列化。
@@ -187,12 +187,12 @@ type RoleChanges struct {
 	DefaultRouter *string `json:"default_router,omitempty"` // 空串清除导航提示。
 }
 
-// Command 是单个管理用例输入；Version 是所有更新/删除/整组授权替换的预期版本。
+// Command 保存一次管理操作的参数；更新、删除或整组替换授权时，Version 必须等于数据库当前版本。
 type Command struct {
 	NewMenu       *NewMenu     // 仅用于创建导航菜单。
 	MenuChanges   *MenuChanges // 仅用于修改菜单。
 	MenuIDs       []string     // 角色菜单直接授权，显式 [] 清空。
-	Operation     Operation    // 固定用例标识，不能由 HTTP 请求任意指定。
+	Operation     Operation    // 由服务固定指定的操作标识，不能由 HTTP 请求任意指定。
 	ID            string       // 路由中的目标资源 UUID。
 	Version       int64        // 乐观更新版本，创建和查询时不使用。
 	Page          int          // 从 1 开始的页码。
@@ -207,7 +207,7 @@ type Command struct {
 	RequestID     string       // 关联审计，不作为幂等键。
 }
 
-// PageResult 是有界分页结果，Total 为同一快照内的总行数。
+// PageResult 保存一页查询结果，Total 是同一次一致性读取中符合条件的总行数。
 type PageResult[T any] struct {
 	Items    []T `json:"items"`     // 当前页，空页为 []。
 	Total    int `json:"total"`     // 满足范围和过滤的总数。
@@ -239,7 +239,7 @@ func validRouter(value string) bool {
 	return value == "" || len(value) <= 128 && strings.HasPrefix(value, "/") && !strings.HasPrefix(value, "//")
 }
 
-// Validate 在可信用例入口检查格式及工作量边界；依赖当前状态的规则由事务负责。
+// Validate 检查管理操作参数的格式、取值和数量上限；权限、版本及资源状态须在数据库事务内另行检查。
 func (c Command) Validate() error {
 	method, _ := c.Operation.Route()
 	if method == "" || !validOptionalID(c.TenantID) || !validOptionalID(c.OrgID) {

@@ -10,7 +10,7 @@ import (
 	goredis "github.com/redis/go-redis/v9"
 )
 
-// AdminSessions 使用带绝对 TTL 的单键存储；不以本地缓存替代 Redis 在线查询。
+// AdminSessions 将每次登录会话保存在一个 Redis 键中，过期时间固定为会话绝对截止时间；每次认证直接读取 Redis。
 type AdminSessions struct {
 	client goredis.Cmdable
 }
@@ -18,10 +18,10 @@ type AdminSessions struct {
 // NewAdminSessions 复用生命周期由应用管理的 Redis 客户端。
 func NewAdminSessions(client goredis.Cmdable) *AdminSessions { return &AdminSessions{client: client} }
 
-// SessionKey 使用账号 hash tag，使后续续签与撤销可以在同槽执行。
+// SessionKey 以账号 ID 作为 Redis Cluster hash tag，使同一账号的会话键位于同一槽。
 func SessionKey(userID, sid string) string { return "lgw:auth:{" + userID + "}:session:" + sid }
 
-// Create 只创建新 sid，碰撞或不确定结果均不返回可用凭证。
+// Create 只在键不存在时写入新会话；sid 冲突或 Redis 返回错误时，返回错误，不允许登录流程向客户端返回凭证。
 func (s *AdminSessions) Create(ctx context.Context, session domain.Session) error {
 	raw, err := json.Marshal(session)
 	if err != nil {
@@ -38,7 +38,7 @@ func (s *AdminSessions) Create(ctx context.Context, session domain.Session) erro
 	return nil
 }
 
-// Get 单次读取完整会话；缺失返回 401 语义，存储故障或损坏返回 503 语义。
+// Get 一次读取完整会话；不存在返回 ErrInvalid，Redis 故障或数据损坏返回 ErrUnavailable。
 func (s *AdminSessions) Get(ctx context.Context, userID, sid string) (domain.Session, error) {
 	raw, err := s.client.Get(ctx, SessionKey(userID, sid)).Bytes()
 	return decodeSession(raw, err, userID, sid)
@@ -61,7 +61,7 @@ func decodeSession(raw []byte, err error, userID, sid string) (domain.Session, e
 	return session, nil
 }
 
-// rotateSession 比较完整快照再替换；保留剩余 TTL，任何迟到请求都不能复活已删除的键。
+// rotateSession 仅在当前值与预期完整一致时替换会话，并保留剩余过期时间；键不存在时不创建，避免迟到的续签恢复已退出会话。
 const rotateSession = `
 local current = redis.call('GET', KEYS[1])
 if not current then return false end
@@ -74,7 +74,7 @@ end
 return current
 `
 
-// Rotate 原子推进会话代际，竞争者取得同一个胜者的快照。
+// Rotate 原子更新令牌标识；多个请求同时续签时，只有一个写入，其余取得已更新的同一会话。
 func (s *AdminSessions) Rotate(ctx context.Context, expected, next domain.Session) (domain.Session, error) {
 	before, err := json.Marshal(expected)
 	if err != nil {

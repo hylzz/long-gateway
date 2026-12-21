@@ -1,7 +1,7 @@
 package admin
 
-// Authority 是当前请求的只读授权事实与领域规则；不读数据库，也不持有框架事务。
-// 由应用层在事务内取得快照后创建，调用方不得修改传入的策略事实。
+// Authority 根据本次事务读取的账号、角色和权限，判断 API 操作、角色委派及数据范围是否允许。
+// 本对象不读数据库；创建后，调用方不得修改传入的角色和权限数据。
 type Authority struct {
 	actor  Account
 	data   PolicyData
@@ -10,7 +10,7 @@ type Authority struct {
 	build  PolicyBuilder
 }
 
-// NewAuthority 将事务快照构建为领域授权上下文。
+// NewAuthority 根据当前账号、角色权限和部门标识列表创建权限检查对象。
 func NewAuthority(actor Account, data PolicyData, orgIDs []string, build PolicyBuilder) (*Authority, error) {
 	policy, err := build(data)
 	if err != nil {
@@ -19,7 +19,8 @@ func NewAuthority(actor Account, data PolicyData, orgIDs []string, build PolicyB
 	return &Authority{actor: actor, data: data, policy: policy, orgIDs: orgIDs, build: build}, nil
 }
 
-// CheckAuthorizationIdentity 接受授权版本推进，但凭证、代际、角色或归属改变后拒绝旧身份继续操作。
+// CheckAuthorizationIdentity 在事务内复查当前账号是否仍有效，并与认证时的身份比较。
+// 允许 API 授权版本变化，因为随后会读取最新权限；凭证版本、会话失效版本、角色或归属变化则拒绝操作。
 func CheckAuthorizationIdentity(current Account, expected Identity) error {
 	if !current.Active() || current.MustChangePassword || current.ID != expected.ID || current.RoleID != expected.RoleID || current.Scope != expected.Scope || current.CredentialVersion != expected.CredentialVersion || current.SessionEpoch != expected.SessionEpoch || !sameID(current.TenantID, expected.TenantID) || !sameID(current.OrgID, expected.OrgID) {
 		return ErrInvalid
@@ -27,26 +28,42 @@ func CheckAuthorizationIdentity(current Account, expected Identity) error {
 	return nil
 }
 
-// Allows 同时检查精确 API 权限和全局资源的身份范围；菜单可见性不参与 API 授权。
+// Allows 先检查精确 API 权限，再检查操作允许的身份范围；菜单可见性不参与 API 授权。
 func (m *Authority) Allows(op Operation) error {
 	method, path := op.Route()
 	allowed, err := m.policy.Allows(m.actor.RoleID, method, path)
 	if err != nil {
 		return err
 	}
-	if !allowed || m.actor.Scope == ScopeApp && op != CurrentMenus {
+	if !allowed {
 		return ErrForbidden
 	}
+	return m.checkOperationScope(op)
+}
+
+// checkOperationScope 明确各类操作允许的身份范围，不替代目标资源的数据范围或负责人绑定检查。
+// 新增操作必须显式声明范围；未知操作或身份范围默认拒绝。
+func (m *Authority) checkOperationScope(op Operation) error {
+	scope := m.actor.Scope
+	var allowed bool
 	switch op {
 	case CreateRole, UpdateRole, DeleteRole, SetPermissions, ListMenus, GetMenu, CreateMenu, UpdateMenu, DeleteMenu, SetRoleMenus:
-		if m.actor.Scope != ScopePlatform {
-			return ErrForbidden
-		}
+		// 全局角色维护、授权变更及完整菜单维护只向平台身份开放。
+		allowed = scope == ScopePlatform
+	case ListUsers, GetUser, CreateUser, UpdateUser, DeleteUser, ListRoles, GetRole, GetPermissions, GetRoleMenus, ListAPIs:
+		// 账号管理和授权查询面向平台、客户及部门管理者；具体操作仍须检查目标资源是否在允许的数据范围内。
+		allowed = scope == ScopePlatform || scope == ScopeTenant || scope == ScopeOrg
+	case CurrentMenus:
+		// 本人导航查询也向 App 负责人开放，但仍须通过 API 权限检查。
+		allowed = scope == ScopePlatform || scope == ScopeTenant || scope == ScopeOrg || scope == ScopeApp
+	}
+	if !allowed {
+		return ErrForbidden
 	}
 	return nil
 }
 
-// UserScope 产生账号读取边界，供仓储在查询时限制客户与部门。
+// UserScope 返回当前账号允许访问的客户和部门范围，供数据库查询直接添加过滤条件。
 func (m *Authority) UserScope() UserScope {
 	return UserScope{All: m.actor.Scope == ScopePlatform, TenantID: m.actor.TenantID, TenantWide: m.actor.Scope == ScopeTenant, OrgIDs: append([]string{}, m.orgIDs...)}
 }
@@ -97,7 +114,7 @@ func (m *Authority) CheckPlatformAdministrator(activeRoleIDs []string) error {
 	return ErrConflict
 }
 
-// VisibleRole 只返回操作者可见角色，不透明越界统一为未找到。
+// VisibleRole 查询当前账号可见的角色；角色不存在或超出可委派范围时均返回 ErrNotFound。
 func (m *Authority) VisibleRole(id string) (Role, error) {
 	role, ok := m.policy.Role(id)
 	if !ok {
@@ -168,7 +185,7 @@ func pageBounds(total, page, size int) (int, int) {
 	return start, end
 }
 
-// CheckRoleChange 构建候选全图，拒绝循环/跨 scope 继承和借由父节点取得超出操作者的权限。
+// CheckRoleChange 将新角色放入完整角色集合后检查继承关系，拒绝循环、跨 scope 继承，以及通过父角色取得超出操作者的权限。
 func (m *Authority) CheckRoleChange(next Role) error {
 	candidate := m.data
 	candidate.Roles = append([]Role{}, m.data.Roles...)
@@ -216,7 +233,7 @@ func subset(want, have []string) bool {
 	return true
 }
 
-// CanDelegate 判断目标角色是否在当前身份可委派的范围和权限子集内。
+// CanDelegate 判断当前账号能否把目标角色分配给其他账号，检查身份范围、角色是否可委派，以及目标权限是否超出自身权限。
 func (m *Authority) CanDelegate(role Role) bool {
 	if !subset(m.policy.PermissionIDs(role.ID), m.policy.PermissionIDs(m.actor.RoleID)) {
 		return false
@@ -233,7 +250,7 @@ func (m *Authority) CanDelegate(role Role) bool {
 	}
 }
 
-// CurrentRole 返回当前操作者角色，不应用向其他角色委派的可见性条件。
+// CurrentRole 返回当前账号自己的角色；查询本人导航不要求有向其他账号分配该角色的权限。
 func (m *Authority) CurrentRole() (Role, error) {
 	role, ok := m.policy.Role(m.actor.RoleID)
 	if !ok {

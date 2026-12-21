@@ -1,4 +1,4 @@
-// Package admin 编排管理员认证、账号、角色授权与菜单用例。
+// Package admin 实现管理员登录、会话管理、账号维护、角色授权和菜单维护的执行流程。
 package admin
 
 import (
@@ -11,7 +11,7 @@ const (
 	maxConcurrentPasswordChecks = 16
 )
 
-// AuthService 编排在线认证；登录与改密共享 16 个密码计算名额，超限快速拒绝。
+// AuthService 处理登录、身份验证、续签、退出和改密；登录与改密共用 16 个密码计算名额，超限立即拒绝。
 type AuthService struct {
 	repo          domain.Repository
 	sessions      domain.Sessions
@@ -23,7 +23,7 @@ type AuthService struct {
 	passwordSlots chan struct{}
 }
 
-// NewAuthService 创建认证用例；装配层须保证 TTL 为正整数秒、token 不长于会话、续签窗口小于 token TTL。
+// NewAuthService 创建认证服务；调用方须保证有效期为正整数秒、JWT 有效期不长于会话、续签窗口小于 JWT 有效期。
 func NewAuthService(repo domain.Repository, sessions domain.Sessions, tokens domain.Tokens, passwords domain.Passwords, tokenTTL, sessionTTL, renewBefore time.Duration) *AuthService {
 	return &AuthService{repo: repo, sessions: sessions, tokens: tokens, passwords: passwords,
 		tokenTTL: tokenTTL, sessionTTL: sessionTTL, renewBefore: renewBefore, passwordSlots: make(chan struct{}, maxConcurrentPasswordChecks)}

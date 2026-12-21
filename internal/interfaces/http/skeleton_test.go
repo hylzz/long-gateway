@@ -18,9 +18,7 @@ import (
 	adminhttp "github.com/hylzz/long-gateway/internal/interfaces/http/admin"
 )
 
-// startTestServer boots a real gin engine on an ephemeral port using a config
-// tuned for tests (redis + postgres disabled). It returns the base URL and a
-// shutdown function.
+// startTestServer 使用测试配置在临时端口启动真实 HTTP 服务，返回基础地址和关闭函数。
 func startTestServer(t *testing.T, cfg *config.Server) (baseURL string, shutdown func()) {
 	t.Helper()
 	log, err := logger.New(cfg)
@@ -37,7 +35,7 @@ func startTestServer(t *testing.T, cfg *config.Server) (baseURL string, shutdown
 	go func() { _ = srv.Serve(ln) }()
 	baseURL = "http://" + ln.Addr().String()
 
-	// wait until the server answers /health
+	// 等待 /health 返回成功，避免请求先于服务启动。
 	deadline := time.Now().Add(3 * time.Second)
 	for time.Now().Before(deadline) {
 		resp, err := http.Get(baseURL + "/health")
@@ -57,7 +55,7 @@ func startTestServer(t *testing.T, cfg *config.Server) (baseURL string, shutdown
 	}
 }
 
-// testConfig returns a minimal config with redis/postgres disabled.
+// testConfig 返回关闭 Redis 和 PostgreSQL 的最小测试配置。
 func testConfig() *config.Server {
 	return &config.Server{
 		System: config.System{Addr: "127.0.0.1:0", UseRedis: false, UsePostgres: false},
@@ -71,7 +69,7 @@ func testConfig() *config.Server {
 	}
 }
 
-// testConfigFromYAML writes the given yaml body to a temp file and loads it.
+// testConfigFromYAML 将 YAML 写入临时文件后加载，并使用临时监听端口。
 func testConfigFromYAML(t *testing.T, body string) *config.Server {
 	t.Helper()
 	dir := t.TempDir()

@@ -27,14 +27,14 @@ import (
 
 const dependencyPingTimeout = 10 * time.Second
 
-// loadedConfig 分离只读启动配置和按请求读取的最新配置，禁止原地修改快照。
+// loadedConfig 分别保存启动配置和热重载后的配置；更新时替换整份配置，不修改已发布的值。
 type loadedConfig struct {
 	path    string                        // 启动时选定的配置文件路径，后续不重新选择。
 	initial *config.Server                // 基础设施使用的启动快照，修改需要重启。
 	current atomic.Pointer[config.Server] // 原子发布最新合法快照，目前仅 CORS 消费。
 }
 
-// ConfigModule 提供启动配置和按请求读取的 CORS 快照。
+// ConfigModule 提供启动配置，以及读取当前 CORS 配置的函数。
 var ConfigModule = fx.Module("config",
 	fx.Provide(loadConfig),
 	fx.Provide(func(c *loadedConfig) *config.Server { return c.initial }),
@@ -141,7 +141,7 @@ var HTTPModule = fx.Module("http",
 	fx.Provide(server.New),
 )
 
-// AdminModule 提供在线认证；依赖关闭时只保留不可用接口，绝不开放匿名业务路由。
+// AdminModule 创建认证、账号、角色和菜单服务；数据库或 Redis 关闭时，业务接口返回不可用，不允许匿名访问。
 var AdminModule = fx.Module("admin",
 	fx.Provide(func(lc fx.Lifecycle, cfg *config.Server, pool *pgxpool.Pool, client goredis.Cmdable) (*adminapp.AuthService, error) {
 		if pool == nil || client == nil {
@@ -197,9 +197,9 @@ var Modules = fx.Options(
 	RedisModule,
 	AdminModule,
 	HTTPModule,
-	// 显式消费依赖，避免 Fx 的惰性构造跳过数据库和 Redis 初始化。
-	// 参数顺序保证 HTTP 最后启动、最先停止。
+	// 通过 fx.Invoke 请求这些依赖，确保 Fx 创建连接并注册启动检查。
+	// 按数据库、Redis、HTTP 的依赖顺序注册钩子，启动时最后监听 HTTP，停止时最先关闭 HTTP。
 	fx.Invoke(func(*pgxpool.Pool, goredis.Cmdable, *http.Server) {}),
-	// 监听最后启动；若创建失败，Fx 会回滚已启动的 HTTP、Redis 和数据库。
+	// 配置文件监听最后启动；若监听创建失败，Fx 会停止已启动的 HTTP、Redis 和数据库。
 	fx.Invoke(registerConfigWatcher),
 )

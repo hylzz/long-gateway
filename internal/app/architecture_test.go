@@ -10,7 +10,7 @@ import (
 	"testing"
 )
 
-// TestLayerDependencies 防止业务层重新依赖具体存储或 HTTP 框架；组装层不受此限制。
+// TestLayerDependencies 检查各层的 import，防止业务代码依赖具体存储或 HTTP 框架；internal/app 和 cmd 可以导入各层完成装配。
 func TestLayerDependencies(t *testing.T) {
 	const module = "github.com/hylzz/long-gateway/internal/"
 	rules := map[string][]string{
@@ -43,7 +43,7 @@ func TestLayerDependencies(t *testing.T) {
 							t.Errorf("%s imports forbidden dependency %s", path, name)
 						}
 					}
-					// 核心层只允许标准库、本层/领域包与已有的纯 UUID 值库；不能新增框架依赖。
+					// 领域和应用代码只允许导入标准库、自身业务包及已有 UUID 库，不允许引入存储或 HTTP 框架。
 					if layer == "domain" || layer == "application" {
 						external := strings.Contains(strings.Split(name, "/")[0], ".")
 						core := strings.HasPrefix(name, module+"domain/") ||

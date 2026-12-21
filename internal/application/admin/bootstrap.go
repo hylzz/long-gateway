@@ -10,7 +10,8 @@ import (
 	domain "github.com/hylzz/long-gateway/internal/domain/admin"
 )
 
-// BootstrapAdmin 只创建缺失的初始身份；密码哈希在锁外计算，锁内复查确保多实例幂等。
+// BootstrapAdmin 在初始管理员不存在时创建账号和必要的内置角色；已有账号保持原状。
+// 密码哈希在加锁前计算，加锁后再次检查账号是否存在，避免多个实例重复创建。
 func BootstrapAdmin(ctx context.Context, repo domain.Repository, passwords domain.Passwords, username, password string) error {
 	if !domain.ValidUsername(username) {
 		return fmt.Errorf("admin.bootstrap-username must be a lowercase login identifier of 3 to 64 characters")
@@ -51,7 +52,8 @@ func BootstrapAdmin(ctx context.Context, repo domain.Repository, passwords domai
 	})
 }
 
-// InvalidateSessions 在恢复门禁内推进全局代际；此命令不会自动停止流量或清空 Redis。
+// InvalidateSessions 递增数据库中的 session_epoch，使此前签发的全部登录会话失效。
+// 调用前必须停止所有实例的登录及认证流量；本函数不会自动停流量，也不会清空 Redis。
 func InvalidateSessions(ctx context.Context, store domain.SessionEpochStore) error {
 	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()

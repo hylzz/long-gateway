@@ -7,14 +7,14 @@ import (
 	domain "github.com/hylzz/long-gateway/internal/domain/admin"
 )
 
-// UserService 编排账号查询与变更；创建账号的密码计算在授权事务外完成。
+// UserService 处理管理员账号查询、创建、修改和软删除；创建账号时先在事务外计算密码哈希，再检查权限并保存。
 type UserService struct {
 	authorization *AuthorizationExecutor
 	passwords     domain.Passwords
 	passwordSlots chan struct{}
 }
 
-// NewUserService 注入授权事务执行器；执行器为空时用例返回不可用。
+// NewUserService 创建账号服务并接收密码实现；authorization 为 nil 时，账号查询和修改均返回不可用错误。
 func NewUserService(authorization *AuthorizationExecutor, passwords domain.Passwords) *UserService {
 	return &UserService{authorization: authorization, passwords: passwords, passwordSlots: make(chan struct{}, maxConcurrentPasswordChecks)}
 }
@@ -56,12 +56,12 @@ func (s *UserService) CreateUser(ctx context.Context, actor domain.Identity, inp
 	return authorizedResult[domain.ManagedUser](s.authorization.run(ctx, actor, domain.Command{Operation: domain.CreateUser, NewUser: &input, RequestID: requestID}, s.createUser))
 }
 
-// UpdateUser 修改账号并按领域规则失效凭证。
+// UpdateUser 修改账号；角色、安全状态或首次改密标记改变时，使已有登录会话失效。
 func (s *UserService) UpdateUser(ctx context.Context, actor domain.Identity, id string, version int64, patch domain.UserChanges, requestID string) (domain.ManagedUser, error) {
 	return authorizedResult[domain.ManagedUser](s.authorization.execute(ctx, actor, domain.Command{Operation: domain.UpdateUser, ID: id, Version: version, UserChanges: &patch, RequestID: requestID}, s.updateUser))
 }
 
-// DeleteUser 软删除账号并保护最后平台管理员。
+// DeleteUser 软删除账号；删除后若没有有效平台账号持有全部 API 权限，则回滚。
 func (s *UserService) DeleteUser(ctx context.Context, actor domain.Identity, id string, version int64, requestID string) error {
 	_, err := s.authorization.execute(ctx, actor, domain.Command{Operation: domain.DeleteUser, ID: id, Version: version, RequestID: requestID}, s.deleteUser)
 	return err

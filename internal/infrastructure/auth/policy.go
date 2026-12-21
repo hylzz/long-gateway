@@ -29,7 +29,7 @@ type policy struct {
 	snapshot *domain.PolicySnapshot
 }
 
-// NewPolicy 从一个有界、一致的 PG 快照构建只读 Casbin 策略；非法继承关系拒绝加载。
+// NewPolicy 根据同一数据库事务读取的角色和权限构建只读 Casbin 策略；检查数量上限及继承关系，数据不合法则返回错误。
 func NewPolicy(data domain.PolicyData) (domain.Policy, error) {
 	snapshot, err := domain.NewPolicySnapshot(data)
 	if err != nil {

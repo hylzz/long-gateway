@@ -9,7 +9,7 @@ import (
 	domain "github.com/hylzz/long-gateway/internal/domain/admin"
 )
 
-// identityMemory 以可回滚快照验证身份用例，不模拟 SQL 或密码算法。
+// identityMemory 保存修改前的数据副本，用于验证账号初始化和改密失败时能否回滚；不模拟 SQL 或密码算法。
 type identityMemory struct {
 	domain.Repository
 	store         identityStore

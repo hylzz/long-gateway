@@ -1,6 +1,6 @@
 package config
 
-// Server is the root config assembled from yaml sections.
+// Server 汇总 YAML 各配置段，供启动时读取。
 type Server struct {
 	System   System   `mapstructure:"system" json:"system" yaml:"system"`
 	App      App      `mapstructure:"app" json:"app" yaml:"app"`
@@ -14,6 +14,6 @@ type Server struct {
 
 // Admin 保存首次平台管理员初始化参数，已有账号不会被这些参数覆盖。
 type Admin struct {
-	BootstrapUsername string `mapstructure:"bootstrap-username" json:"bootstrap-username" yaml:"bootstrap-username"` // 部署后保持稳定的种子账号名。
+	BootstrapUsername string `mapstructure:"bootstrap-username" json:"bootstrap-username" yaml:"bootstrap-username"` // 首次创建的平台管理员登录名，部署后应保持不变。
 	BootstrapPassword string `mapstructure:"bootstrap-password" json:"-" yaml:"-"`                                   // 仅从 LGW_ADMIN_BOOTSTRAP_PASSWORD 安全注入。
 }

@@ -1,5 +1,5 @@
--- Apply against the shared local Postgres (database `postgres`, superuser).
--- Idempotent. CREATE DATABASE is handled by `make db-init` (cannot run inside a DO block).
+-- 使用超级用户连接本地共享 PostgreSQL 的 postgres 数据库后执行。
+-- 可重复执行；数据库由 make db-init 创建，因为 CREATE DATABASE 不能在 DO 块中执行。
 
 DO $$
 BEGIN

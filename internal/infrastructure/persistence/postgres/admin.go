@@ -26,12 +26,12 @@ const accountQuery = `SELECT u.id::text, u.username, u.nickname, u.role_id::text
 	JOIN auth.roles r ON (r.id, r.scope) = (u.role_id, u.role_scope)
 	LEFT JOIN meta.config_revision c ON c.id = 1 `
 
-// ByUsername 查询唯一登录名，不存在与账号密码错误采用同一上层错误。
+// ByUsername 按唯一登录名查询账号；未找到返回 ErrInvalid，与登录密码错误使用相同错误。
 func (r *AdminRepository) ByUsername(ctx context.Context, username string) (domain.Account, error) {
 	return scanAccount(r.pool.QueryRow(ctx, accountQuery+"WHERE u.username = $1", username))
 }
 
-// ByID 在一个语句快照中取得当前角色、归属、凭证和全局版本。
+// ByID 用一条 SQL 读取账号的当前角色、客户及部门归属、凭证版本、全局会话失效版本和授权版本。
 func (r *AdminRepository) ByID(ctx context.Context, id string) (domain.Account, error) {
 	return scanAccount(r.pool.QueryRow(ctx, accountQuery+"WHERE u.id = $1", id))
 }
@@ -59,14 +59,14 @@ func (r *AdminRepository) ExistsUsername(ctx context.Context, username string) (
 	return usernameExists(ctx, r.pool, username)
 }
 
-// WithinIdentityTransaction 使用与管理操作一致的授权锁和代际行锁。
+// WithinIdentityTransaction 执行账号初始化或改密事务，与账号、角色及菜单修改采用相同加锁顺序。
 func (r *AdminRepository) WithinIdentityTransaction(ctx context.Context, run func(domain.IdentityStore) error) error {
 	return withinAuthorizationTransaction(ctx, r.pool, true, func(store *authorizationStore) error {
 		return run(store)
 	})
 }
 
-// AdvanceSessionEpoch 原子推进全局登录代际；调用方负责先停止认证流量。
+// AdvanceSessionEpoch 原子递增 session_epoch，使此前的全部登录会话失效；调用方必须先停止所有实例的登录及认证流量。
 func (r *AdminRepository) AdvanceSessionEpoch(ctx context.Context) error {
 	tag, err := r.pool.Exec(ctx, "UPDATE meta.config_revision SET session_epoch=session_epoch+1, updated_at=now() WHERE id=1")
 	if err != nil || tag.RowsAffected() != 1 {

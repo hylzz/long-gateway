@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Create this project's role + database on the host-shared Postgres.
+# 在宿主机共享的 PostgreSQL 实例中创建本项目的数据库角色和数据库。
 set -euo pipefail
 
 container="${LGW_PG_CONTAINER:-postgres}"

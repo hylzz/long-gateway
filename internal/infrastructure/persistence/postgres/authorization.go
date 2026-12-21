@@ -13,10 +13,10 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 )
 
-// AuthorizationRepository 提供账号、角色及菜单用例的授权事务资源，不执行操作分发或领域授权。
+// AuthorizationRepository 为账号、角色和菜单操作提供数据库事务，不选择执行哪项业务，也不判断业务权限。
 type AuthorizationRepository struct{ pool *pgxpool.Pool }
 
-// NewAuthorizationRepository 注入连接池；策略构建由应用层负责。
+// NewAuthorizationRepository 接收已有连接池；本仓储不构建角色权限策略。
 func NewAuthorizationRepository(pool *pgxpool.Pool) *AuthorizationRepository {
 	return &AuthorizationRepository{pool: pool}
 }
@@ -26,14 +26,14 @@ type authorizationStore struct{ tx pgx.Tx }
 var _ domain.AuthorizationTransactions = (*AuthorizationRepository)(nil)
 var _ domain.AuthorizationStore = (*authorizationStore)(nil)
 
-// WithinTransaction 按应用层指定的读写模式执行回调，并落实锁序、超时、提交及回滚。
+// WithinTransaction 根据 write 选择只读或写事务，设置超时并执行回调，最后提交或回滚；写事务先加授权锁，再锁定会话失效版本行。
 func (r *AuthorizationRepository) WithinTransaction(ctx context.Context, write bool, run func(domain.AuthorizationStore) error) error {
 	return withinAuthorizationTransaction(ctx, r.pool, write, func(store *authorizationStore) error {
 		return run(store)
 	})
 }
 
-// withinAuthorizationTransaction 统一身份与管理用例的锁序，回调外不暴露事务对象。
+// withinAuthorizationTransaction 供账号初始化、改密和资源管理共用，保证写入时先取得授权锁，再锁定 session_epoch 所在行；读写对象只能在回调内使用。
 func withinAuthorizationTransaction(ctx context.Context, pool *pgxpool.Pool, write bool, run func(*authorizationStore) error) error {
 	opts := pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly}
 	if write {
@@ -55,7 +55,7 @@ func withinAuthorizationTransaction(ctx context.Context, pool *pgxpool.Pool, wri
 		if _, err = tx.Exec(ctx, "SELECT pg_advisory_xact_lock($1)", adminAuthLock); err != nil {
 			return authorizationError(err)
 		}
-		// 所有安全读取前锁定代际行，阻止恢复操作在授权检查与提交之间推进 epoch。
+		// 读取账号和权限前先锁定 session_epoch 所在行，阻止全局会话失效操作在权限检查后、提交前改变该版本。
 		var epoch int64
 		if err = tx.QueryRow(ctx, "SELECT session_epoch FROM meta.config_revision WHERE id=1 FOR UPDATE").Scan(&epoch); err != nil {
 			return authorizationError(err)

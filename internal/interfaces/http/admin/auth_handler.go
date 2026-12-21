@@ -23,7 +23,7 @@ type AuthHandler struct {
 	service *application.AuthService
 }
 
-// NewAuthHandler 注入认证服务；服务关闭时仍由用例拒绝访问。
+// NewAuthHandler 接收认证服务；服务为 nil 时，登录、退出和认证操作返回不可用错误。
 func NewAuthHandler(service *application.AuthService) *AuthHandler {
 	return &AuthHandler{service: service}
 }
@@ -42,13 +42,14 @@ func (h *AuthHandler) Logout(c *gin.Context) {
 	c.Status(http.StatusNoContent)
 }
 
-// Profile 返回认证中间件读取的当前身份，不依赖 JWT 中的旧角色。
+// Profile 返回认证中间件从数据库读取的当前身份；角色信息不从 JWT 获取。
 func (h *AuthHandler) Profile(c *gin.Context) {
 	c.Header("Cache-Control", "no-store")
 	c.JSON(http.StatusOK, c.MustGet(identityKey))
 }
 
-// Authenticate 校验 Bearer 与在线身份；以后新增的受保护接口必须复用此中间件并另加 API/数据范围授权。
+// Authenticate 读取 Bearer JWT，核对 Redis 会话和数据库账号，并检查首次改密限制。
+// 本中间件只确认身份和首次改密状态；业务服务仍须另行检查 API 权限及数据范围。
 func Authenticate(service *application.AuthService, action domain.AuthAction) gin.HandlerFunc {
 	return func(c *gin.Context) {
 		c.Header("Cache-Control", "no-store")

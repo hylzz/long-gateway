@@ -7,7 +7,7 @@ import (
 	domain "github.com/hylzz/long-gateway/internal/domain/admin"
 )
 
-// ChangePassword 先提交持久凭证版本和审计，再尽力清理当前会话；成功后必须重新登录。
+// ChangePassword 在同一事务中修改密码、更新凭证版本并记录审计，提交后再尝试删除当前 Redis 会话；成功后须重新登录。
 func (s *AuthService) ChangePassword(ctx context.Context, token, oldPassword, newPassword, requestID string) error {
 	if s == nil {
 		return domain.ErrUnavailable
@@ -34,11 +34,11 @@ func (s *AuthService) ChangePassword(ctx context.Context, token, oldPassword, ne
 	if err != nil {
 		return domain.ErrUnavailable
 	}
-	// 哈希在事务外计算；应用层在同一授权事务中组织复查、变更与安全审计。
+	// 在事务外计算密码哈希，避免长时间占用数据库锁；事务内再确认密码哈希和身份未改变，保存新密码并写审计。
 	if err := s.changePassword(ctx, account, hash, requestID); err != nil {
 		return err
 	}
-	// PG 已提交，不因清理失败伪装回滚；其他 sid 依靠在线凭证版本立即失效。
+	// 数据库已提交，即使 Redis 删除失败也不能声称改密失败；所有旧会话会因凭证版本不匹配而被拒绝。
 	_ = s.sessions.Delete(ctx, claims.UserID, claims.SID)
 	return nil
 }

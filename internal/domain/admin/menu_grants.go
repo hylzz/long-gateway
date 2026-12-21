@@ -2,7 +2,7 @@ package admin
 
 import "sort"
 
-// RoleMenus 计算同 scope 祖先的菜单并集；只使用授权快照，不读取存储或过滤隐藏节点。
+// RoleMenus 合并角色与同 scope 父角色的菜单权限；使用传入的权限数据，不读数据库，也不按菜单隐藏状态过滤授权。
 func (m *Authority) RoleMenus(role Role, grants []MenuGrant) (RoleMenusView, error) {
 	view := RoleMenusView{RoleID: role.ID, Version: role.Version, DirectIDs: make([]string, 0), EffectiveIDs: make([]string, 0)}
 	ancestors := map[string]bool{role.ID: true}

@@ -10,7 +10,7 @@ import (
 	"github.com/hylzz/long-gateway/internal/infrastructure/persistence/postgres"
 )
 
-// bootstrapAdmin 使集成测试与启动流程走同一应用入口，不直接以仓储执行初始化业务。
+// bootstrapAdmin 调用启动流程使用的同一个管理员初始化函数，不在测试中绕过服务直接写入初始账号。
 func bootstrapAdmin(ctx context.Context, pool *pgxpool.Pool, username, password string) error {
 	passwords, err := auth.NewPasswords()
 	if err != nil {

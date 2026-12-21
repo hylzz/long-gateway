@@ -650,7 +650,7 @@ admin:
 			request(t, broken, "GET", "/admin/v1/auth/profile", "", token, 503)
 			request(t, broken, "POST", "/admin/v1/auth/login", `{"username":"admin","password":"correct integration password"}`, "", 503)
 		}
-		// 删除单例代表无法确认持久代际，不可当成匿名账号或正常空版本放行。
+		// 删除会话失效版本所在的单例记录后，无法核对会话是否有效，必须返回不可用错误，不能按空版本放行。
 		exec(t, "DELETE FROM meta.config_revision")
 		request(t, router, "GET", "/admin/v1/auth/profile", "", token, 503)
 	})
@@ -690,7 +690,7 @@ func concurrently(t *testing.T, operation func() error) {
 	}
 }
 
-// TestDisabledDependenciesRejectAuth 确保骨架模式保留探针但不会开启无认证业务入口。
+// TestDisabledDependenciesRejectAuth 验证关闭数据库和 Redis 后探针仍可访问，但业务接口不会放行匿名请求。
 func TestDisabledDependenciesRejectAuth(t *testing.T) {
 	router := httpiface.NewRouter(httpiface.RouterParams{UserHandler: adminhttp.NewUserHandler(nil), RoleHandler: adminhttp.NewRoleHandler(nil), MenuHandler: adminhttp.NewMenuHandler(nil), APIHandler: adminhttp.NewAPIHandler(nil), AuthHandler: adminhttp.NewAuthHandler(nil), Config: &config.Server{}, Logger: zap.NewNop()})
 	for _, tc := range []struct {

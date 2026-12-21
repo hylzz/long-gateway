@@ -2,7 +2,7 @@ package admin
 
 import "context"
 
-// UserScope 是领域授权产生的数据读取边界；仓储必须在 SQL 中落实，不能先全量读取再过滤。
+// UserScope 指定允许读取的客户和部门；数据库必须按此添加 SQL 条件，不能先读全部账号再过滤。
 type UserScope struct {
 	All        bool     // 平台范围，可跨客户读取。
 	TenantID   *string  // 非平台账号的固定客户。
@@ -10,7 +10,7 @@ type UserScope struct {
 	OrgIDs     []string // 部门管理员允许读取的部门子树。
 }
 
-// PageQuery 是有界分页输入，不包含业务操作选择。
+// PageQuery 保存页码和每页条数，不决定执行哪项业务操作。
 type PageQuery struct {
 	Page     int // 从 1 开始的页码。
 	PageSize int // 1–100 的页大小。
@@ -29,8 +29,8 @@ type MenuGrant struct {
 	MenuID string // 被授权的菜单。
 }
 
-// AuthorizationTransactions 在同一存储事务内执行应用用例；回调失败或提交失败均返回错误。
-// write 为真时必须在回调前取得授权写锁及代际行锁；回调不得保留 store 或启动异步任务。
+// AuthorizationTransactions 在同一数据库事务中执行权限检查、查询或修改；回调失败则回滚，提交失败也必须返回错误。
+// write 为真时，先取得授权写锁和 session_epoch 所在行的锁，再调用回调；回调不得保留 store 或启动异步任务。
 type AuthorizationTransactions interface {
 	WithinTransaction(context.Context, bool, func(AuthorizationStore) error) error
 }

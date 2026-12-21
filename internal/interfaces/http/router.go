@@ -30,7 +30,7 @@ type RouterParams struct {
 	Admin       *adminapp.AuthService  `optional:"true"` // 依赖关闭时为空，认证接口仍拒绝放行。
 }
 
-// NewRouter 装配数据面、控制面路由及统一错误响应。
+// NewRouter 注册探针、数据面和控制面路由，并安装认证、跨域、日志与统一错误响应处理。
 func NewRouter(p RouterParams) *gin.Engine {
 	gin.SetMode(gin.ReleaseMode)
 	r := gin.New()
@@ -77,7 +77,7 @@ func NewRouter(p RouterParams) *gin.Engine {
 			auth.PUT("/password", adminhttp.Authenticate(p.Admin, domain.AccessPassword), p.AuthHandler.ChangePassword)
 		}
 
-		// 业务路由共享在线认证；API 权限和数据范围仍在管理事务内检查。
+		// 以下业务路由先验证登录身份；具体 API 权限和数据范围由对应服务在数据库事务内检查。
 		protected := admin.Group("", adminhttp.Authenticate(p.Admin, domain.AccessManagement))
 		{
 			users := protected.Group("/admin-users")

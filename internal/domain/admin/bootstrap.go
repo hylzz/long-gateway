@@ -1,6 +1,6 @@
 package admin
 
-// BootstrapRoleCode 是部署种子角色的稳定标识，不能按展示名查找。
+// BootstrapRoleCode 是首次初始化平台角色使用的固定代码，查询时不使用可修改的展示名。
 const BootstrapRoleCode = "platform-admin"
 
 // BootstrapRole 定义缺失时应创建的内置平台角色。

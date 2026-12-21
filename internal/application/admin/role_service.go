@@ -7,12 +7,12 @@ import (
 	domain "github.com/hylzz/long-gateway/internal/domain/admin"
 )
 
-// RoleService 编排角色维护及角色的 API 权限、菜单授权。
+// RoleService 处理角色查询和维护，以及角色的 API 权限和菜单授权。
 type RoleService struct {
 	authorization *AuthorizationExecutor
 }
 
-// NewRoleService 注入授权事务执行器；执行器为空时用例返回不可用。
+// NewRoleService 创建角色服务；authorization 为 nil 时，角色查询和修改均返回不可用错误。
 func NewRoleService(authorization *AuthorizationExecutor) *RoleService {
 	return &RoleService{authorization: authorization}
 }
@@ -142,7 +142,7 @@ func (s *RoleService) getPermissions(_ context.Context, tx *authorizationContext
 }
 
 func (s *RoleService) getRoleMenus(ctx context.Context, tx *authorizationContext, c domain.Command) (operationResult, error) {
-	// 延续现有坏菜单图拒绝读取授权的行为。
+	// 菜单存在循环、缺失父节点或超限时，拒绝读取授权，避免返回不完整的菜单权限。
 	if _, err := tx.loadMenus(ctx); err != nil {
 		return operationResult{}, err
 	}

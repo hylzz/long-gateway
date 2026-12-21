@@ -1,6 +1,6 @@
 package admin
 
-// NewManagedUser 检查新账号的角色委派及固定归属；部门存在性由调用方读取后另行检查。
+// NewManagedUser 检查操作者能否分配目标角色，以及客户、部门参数是否符合角色范围；部门是否存在及其实际归属须由调用方另行检查。
 func (m *Authority) NewManagedUser(input NewUser) (Role, error) {
 	role, ok := m.policy.Role(input.RoleID)
 	if !ok {
@@ -34,7 +34,7 @@ func (m *Authority) MutableUser(user ManagedUser, version int64) error {
 	return nil
 }
 
-// ChangeUser 生成账号候选状态与凭证失效标记，不修改原对象；归属不能随角色切换迁移。
+// ChangeUser 返回修改后的账号副本及是否需要使旧会话失效；不修改原账号，也不允许通过更换角色改变客户或部门归属。
 func (m *Authority) ChangeUser(before ManagedUser, patch UserChanges) (ManagedUser, bool, error) {
 	next := before
 	if patch.Nickname != nil {
@@ -79,7 +79,7 @@ func (m *Authority) NewRole(id string, input NewRole) (Role, error) {
 	return next, m.CheckRoleChange(next)
 }
 
-// ChangeRole 应用可修改属性并检查内置角色保护；输入和原对象均保持不变。
+// ChangeRole 返回修改后的角色并检查内置角色的限制；不修改传入的变更参数和原角色。
 func (m *Authority) ChangeRole(before Role, patch RoleChanges) (Role, error) {
 	if before.Builtin && (patch.ParentSet || patch.Delegatable != nil) {
 		return Role{}, ErrConflict
@@ -137,7 +137,7 @@ func (m *Authority) CheckPermissions(role Role, ids []string) error {
 	return nil
 }
 
-// NewMenuCandidate 创建经过父子图校验的候选菜单，不修改已有树。
+// NewMenuCandidate 生成新菜单并检查加入后的整棵树是否合法，不修改已有菜单树。
 func NewMenuCandidate(id string, input NewMenu, menus []Menu) (Menu, error) {
 	if len(menus) >= MaxMenus {
 		return Menu{}, ErrConflict
@@ -157,7 +157,7 @@ func MenuByID(menus []Menu, id string) (Menu, error) {
 	return Menu{}, ErrNotFound
 }
 
-// ChangeMenu 应用局部修改并验证候选整图，避免重设父节点形成循环。
+// ChangeMenu 修改指定菜单的副本，并检查修改后的整棵树，避免更换父节点形成循环。
 func ChangeMenu(before Menu, patch MenuChanges, menus []Menu) (Menu, error) {
 	next := before
 	if patch.ParentSet {
@@ -194,7 +194,7 @@ func CheckDeleteMenu(id string, menus []Menu) error {
 	return nil
 }
 
-// CheckVersion 为领域修改提供统一的乐观版本判断。
+// CheckVersion 比较记录当前版本和请求携带的预期版本；不一致时返回 ErrConflict，防止覆盖其他请求的修改。
 func CheckVersion(actual, expected int64) error {
 	if actual != expected {
 		return ErrConflict

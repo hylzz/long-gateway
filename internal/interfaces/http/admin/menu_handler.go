@@ -9,10 +9,10 @@ import (
 	domain "github.com/hylzz/long-gateway/internal/domain/admin"
 )
 
-// MenuHandler 只处理菜单的 HTTP 协议转换，不执行领域判断。
+// MenuHandler 解析菜单请求并输出响应；权限和菜单树是否合法由菜单服务检查。
 type MenuHandler struct{ menus *application.MenuService }
 
-// NewMenuHandler 注入菜单维护及当前账号的导航查询。
+// NewMenuHandler 接收菜单服务；传入 nil 时使用不可用服务，合法请求返回 503。
 func NewMenuHandler(service *application.MenuService) *MenuHandler {
 	if service == nil {
 		service = application.NewMenuService(nil)
@@ -61,7 +61,7 @@ func (h *MenuHandler) Create(c *gin.Context) {
 	respondResource(c, result, err, http.StatusCreated)
 }
 
-// Update 解析菜单修改请求并保留显式清空语义。
+// Update 解析菜单修改请求；区分未提供字段与显式 null，未提供时保持原值，null 用于清除父菜单或路由。
 func (h *MenuHandler) Update(c *gin.Context) {
 	var input struct {
 		Version   int64           `json:"version"`

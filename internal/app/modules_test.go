@@ -221,7 +221,7 @@ func TestApplicationRequiresEnabledDependencies(t *testing.T) {
 			saveConfig(t, path, body)
 			var pool *pgxpool.Pool
 			var redisClient goredis.Cmdable
-			// Decorate 只观察已被消费的依赖，不像 Populate 那样主动触发构造。
+			// Decorate 只观察其他组件实际请求的依赖；不用 Populate，避免测试本身触发构造而掩盖启动时缺少依赖的问题。
 			a, _ := newApp(t, path, fx.Decorate(
 				func(p *pgxpool.Pool) *pgxpool.Pool { pool = p; return p },
 				func(c goredis.Cmdable) goredis.Cmdable { redisClient = c; return c },

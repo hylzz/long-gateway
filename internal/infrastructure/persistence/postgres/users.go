@@ -45,7 +45,7 @@ func loadSubtree(ctx context.Context, tx pgx.Tx, tenantID, orgID string) ([]stri
 	return domain.OrgSubtreeIDs(nodes)
 }
 
-// userScope 是所有账号列表/详情/写入共同使用的 SQL 范围，不在读完账号后才过滤。
+// userScope 是账号查询的客户和部门过滤条件；平台可跨客户，客户管理员限本客户，部门管理员限允许的部门集合。
 const userScope = `($1::boolean OR (u.tenant_id=$2::uuid AND ($3::boolean OR u.org_id=ANY($4::uuid[]))))`
 
 func scopeArgs(scope domain.UserScope) []any {

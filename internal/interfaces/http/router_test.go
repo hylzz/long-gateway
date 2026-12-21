@@ -46,7 +46,7 @@ func TestRouterGroupsPreserveRoutesAndAuthentication(t *testing.T) {
 		}
 		t.Run(key, func(t *testing.T) {
 			path := strings.ReplaceAll(route.Path, ":id", "00000000-0000-4000-8000-000000000001")
-			// 登录不应误挂在线认证；依赖关闭时应进入登录用例返回 503，其余管理入口拒绝匿名。
+			// 登录接口不应要求已有会话；依赖关闭时应调用登录服务并返回 503，其余管理接口拒绝匿名请求。
 			req := httptest.NewRequest(route.Method, path, strings.NewReader(`{"username":"operator","password":"password"}`))
 			req.Header.Set("Content-Type", "application/json")
 			response := httptest.NewRecorder()

@@ -43,6 +43,72 @@ func newTestAuthority(scope string) *Authority {
 	return &Authority{actor: actor, policy: policy, orgIDs: []string{org, "org-child"}, data: PolicyData{Roles: roles, Permissions: []Permission{{ID: "read"}, {ID: "write"}}}}
 }
 
+func TestAuthorityOperationScopes(t *testing.T) {
+	tests := []struct {
+		name       string
+		operations []Operation
+		scopes     []string
+	}{
+		{
+			name:       "global administration",
+			operations: []Operation{CreateRole, UpdateRole, DeleteRole, SetPermissions, ListMenus, GetMenu, CreateMenu, UpdateMenu, DeleteMenu, SetRoleMenus},
+			scopes:     []string{ScopePlatform},
+		},
+		{
+			name:       "account administration and authorization queries",
+			operations: []Operation{ListUsers, GetUser, CreateUser, UpdateUser, DeleteUser, ListRoles, GetRole, GetPermissions, GetRoleMenus, ListAPIs},
+			scopes:     []string{ScopePlatform, ScopeTenant, ScopeOrg},
+		},
+		{
+			name:       "own navigation",
+			operations: []Operation{CurrentMenus},
+			scopes:     []string{ScopePlatform, ScopeTenant, ScopeOrg, ScopeApp},
+		},
+		{
+			name:       "undefined operation",
+			operations: []Operation{"", "apps.future"},
+		},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			for _, scope := range []string{ScopePlatform, ScopeTenant, ScopeOrg, ScopeApp, "", "unknown"} {
+				t.Run("scope="+scope, func(t *testing.T) {
+					authority := newTestAuthority(scope)
+					wantAllowed := false
+					for _, allowedScope := range test.scopes {
+						if scope == allowedScope {
+							wantAllowed = true
+						}
+					}
+					for _, op := range test.operations {
+						err := authority.Allows(op)
+						if wantAllowed && err != nil || !wantAllowed && !errors.Is(err, ErrForbidden) {
+							t.Errorf("operation=%s: error=%v, wantAllowed=%t", op, err, wantAllowed)
+						}
+					}
+				})
+			}
+		})
+	}
+}
+
+func TestAuthorityScopeDoesNotReplaceAPIPermission(t *testing.T) {
+	for _, scope := range []string{ScopePlatform, ScopeTenant, ScopeOrg, ScopeApp} {
+		t.Run(scope, func(t *testing.T) {
+			authority := newTestAuthority(scope)
+			policy := authority.policy.(authorityPolicy)
+			policy.allow = false
+			authority.policy = policy
+			// 即使身份范围允许，本人导航等操作也不能绕过 API 权限。
+			for _, op := range []Operation{CurrentMenus, ListUsers, CreateMenu} {
+				if err := authority.Allows(op); !errors.Is(err, ErrForbidden) {
+					t.Errorf("operation=%s: expected API permission rejection, got %v", op, err)
+				}
+			}
+		})
+	}
+}
+
 func TestAuthorityDelegationAndScope(t *testing.T) {
 	cases := []struct {
 		scope   string

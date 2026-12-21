@@ -9,7 +9,7 @@ import (
 	"github.com/hylzz/long-gateway/internal/interfaces/http/httperr"
 )
 
-// Recovery catches panics, logs the stack, and returns a 500 error envelope.
+// Recovery 捕获请求处理中的 panic，记录调用栈并返回统一格式的 500 响应。
 func Recovery(logger *zap.Logger) gin.HandlerFunc {
 	return func(c *gin.Context) {
 		defer func() {

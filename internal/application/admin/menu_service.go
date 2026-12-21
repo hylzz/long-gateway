@@ -7,12 +7,12 @@ import (
 	domain "github.com/hylzz/long-gateway/internal/domain/admin"
 )
 
-// MenuService 编排菜单维护及当前账号的导航查询。
+// MenuService 处理全局菜单维护和当前账号的导航查询。
 type MenuService struct {
 	authorization *AuthorizationExecutor
 }
 
-// NewMenuService 注入授权事务执行器；执行器为空时用例返回不可用。
+// NewMenuService 创建菜单服务；authorization 为 nil 时，菜单查询和修改均返回不可用错误。
 func NewMenuService(authorization *AuthorizationExecutor) *MenuService {
 	return &MenuService{authorization: authorization}
 }
@@ -27,7 +27,7 @@ func (s *MenuService) GetMenu(ctx context.Context, actor domain.Identity, id str
 	return authorizedResult[domain.Menu](s.authorization.execute(ctx, actor, domain.Command{Operation: domain.GetMenu, ID: id}, s.getMenu))
 }
 
-// CreateMenu 创建通过整图校验的菜单。
+// CreateMenu 创建菜单，并检查加入该节点后的整棵菜单树是否存在循环、缺失父节点或超限。
 func (s *MenuService) CreateMenu(ctx context.Context, actor domain.Identity, input domain.NewMenu, requestID string) (domain.Menu, error) {
 	return authorizedResult[domain.Menu](s.authorization.execute(ctx, actor, domain.Command{Operation: domain.CreateMenu, NewMenu: &input, RequestID: requestID}, s.createMenu))
 }

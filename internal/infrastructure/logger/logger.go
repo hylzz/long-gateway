@@ -11,7 +11,7 @@ import (
 	"github.com/hylzz/long-gateway/config"
 )
 
-// New builds a zap.Logger from cfg with node/app_id/env static fields.
+// New 根据配置创建日志器，固定附加 node、app_id 和 env 字段，并将其设为 zap 全局日志器。
 func New(cfg *config.Server) (*zap.Logger, error) {
 	if cfg.Zap.Director != "" {
 		if err := os.MkdirAll(cfg.Zap.Director, 0o755); err != nil {
@@ -49,7 +49,7 @@ func newCore(cfg *config.Server, lv zapcore.Level) zapcore.Core {
 	if consoleWS != nil {
 		return zapcore.NewCore(enc, consoleWS, lv)
 	}
-	// No console/file sink configured: default to stdout so logs are never lost.
+	// 没有可用的控制台或文件输出时，回退到标准输出，避免日志无人接收。
 	return zapcore.NewCore(enc, zapcore.Lock(os.Stdout), lv)
 }
 

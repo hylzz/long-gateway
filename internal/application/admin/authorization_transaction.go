@@ -6,7 +6,7 @@ import (
 	domain "github.com/hylzz/long-gateway/internal/domain/admin"
 )
 
-// authorizationContext 只在单次事务回调内存活，保存当前身份、授权快照和存储端口。
+// authorizationContext 保存本次事务读取的账号、权限策略和数据库读写接口；只能在当前事务回调中使用。
 type authorizationContext struct {
 	store     domain.AuthorizationStore
 	authority *domain.Authority
@@ -14,7 +14,7 @@ type authorizationContext struct {
 	build     domain.PolicyBuilder
 }
 
-// authorizedAction 由资源服务绑定具体动作；执行器不根据 Operation 分发业务。
+// authorizedAction 是服务传入的具体业务操作；执行器直接调用它，不按 Operation 再次选择执行函数。
 type authorizedAction func(context.Context, *authorizationContext, domain.Command) (operationResult, error)
 
 type operationResult struct {
@@ -24,7 +24,8 @@ type operationResult struct {
 	after  any
 }
 
-// run 执行已校验的命令；调用方须提供带截止时间的上下文。
+// run 在同一事务中复查身份、检查权限并执行操作；写操作成功后再更新授权版本和审计。
+// 调用前必须完成参数校验，并通过 ctx 设置截止时间。
 func (m *AuthorizationExecutor) run(ctx context.Context, expected domain.Identity, c domain.Command, action authorizedAction) (any, error) {
 	var value any
 	err := m.transactions.WithinTransaction(ctx, c.Operation.Writes(), func(store domain.AuthorizationStore) error {
@@ -46,7 +47,7 @@ func (m *AuthorizationExecutor) run(ctx context.Context, expected domain.Identit
 		if err = authority.Allows(c.Operation); err != nil {
 			return err
 		}
-		// 仅需部门范围的请求加载子树；领域层决定范围含义，存储端口只读取结构。
+		// 部门管理员需要本部门及子部门的完整标识列表，用于限制后续账号查询；其他范围不加载部门树。
 		if actor.Scope == domain.ScopeOrg {
 			orgIDs, err := store.OrgSubtree(ctx, *actor.TenantID, *actor.OrgID)
 			if err != nil {
@@ -63,7 +64,7 @@ func (m *AuthorizationExecutor) run(ctx context.Context, expected domain.Identit
 			return err
 		}
 		if c.Operation.Writes() {
-			// 变更后重新读取完整授权事实，在同一事务内验证最后管理员再写版本与审计。
+			// 重新读取变更后的角色和权限，确认仍有可用的完整平台管理员，再更新授权版本并写审计；任一步失败均回滚。
 			current, err := state.reloadAuthority(ctx)
 			if err != nil {
 				return err

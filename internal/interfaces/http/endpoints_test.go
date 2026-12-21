@@ -6,7 +6,7 @@ import (
 	"testing"
 )
 
-// US2: GET /health returns 200 + {"status":"ok"}.
+// TestHealthEndpoint 验证 GET /health 返回 200 和 {"status":"ok"}。
 func TestHealthEndpoint(t *testing.T) {
 	cfg := testConfig()
 	baseURL, shutdown := startTestServer(t, cfg)
@@ -20,7 +20,7 @@ func TestHealthEndpoint(t *testing.T) {
 	assertBodyContains(t, body, `"status":"ok"`)
 }
 
-// Control plane group: GET /admin/v1/ping returns 200 + {"pong":true}.
+// TestAdminPingEndpoint 验证控制面探针返回 200 和 {"pong":true}。
 func TestAdminPingEndpoint(t *testing.T) {
 	cfg := testConfig()
 	baseURL, shutdown := startTestServer(t, cfg)
@@ -34,7 +34,7 @@ func TestAdminPingEndpoint(t *testing.T) {
 	assertBodyContains(t, body, `"pong":true`)
 }
 
-// US12: X-Request-Id is present in the response header (RequestMeta middleware).
+// TestRequestIDHeader 验证未传入请求标识时，RequestMeta 生成 X-Request-Id 响应头。
 func TestRequestIDHeader(t *testing.T) {
 	cfg := testConfig()
 	baseURL, shutdown := startTestServer(t, cfg)
@@ -47,7 +47,7 @@ func TestRequestIDHeader(t *testing.T) {
 	assertHeaderPresent(t, resp, "X-Request-Id")
 }
 
-// US12: an inbound X-Request-Id is echoed back.
+// TestRequestIDEchoed 验证响应返回客户端传入的有效 X-Request-Id。
 func TestRequestIDEchoed(t *testing.T) {
 	cfg := testConfig()
 	baseURL, shutdown := startTestServer(t, cfg)
@@ -65,7 +65,7 @@ func TestRequestIDEchoed(t *testing.T) {
 	}
 }
 
-// US8: server starts with redis disabled (/health still 200).
+// TestStartsWithRedisDisabled 验证关闭 Redis 时服务仍可启动，/health 继续返回 200。
 func TestStartsWithRedisDisabled(t *testing.T) {
 	cfg := testConfig()
 	if cfg.System.UseRedis {
@@ -81,7 +81,7 @@ func TestStartsWithRedisDisabled(t *testing.T) {
 	assertStatus(t, resp, http.StatusOK)
 }
 
-// US11: CORS allow-all mode returns permissive CORS headers.
+// TestCORSAllowAll 验证 CORS allow-all 模式返回允许跨域的响应头。
 func TestCORSAllowAll(t *testing.T) {
 	cfg := testConfig()
 	cfg.Cors.Mode = "allow-all"
@@ -100,7 +100,7 @@ func TestCORSAllowAll(t *testing.T) {
 	}
 }
 
-// US11: CORS strict-whitelist rejects unknown origins on non-health routes.
+// TestCORSStrictWhitelistRejects 验证 CORS 严格白名单模式拒绝非探针路由上的未知 Origin。
 func TestCORSStrictWhitelistRejects(t *testing.T) {
 	cfg := testConfig()
 	cfg.Cors.Mode = "strict-whitelist"
@@ -114,13 +114,13 @@ func TestCORSStrictWhitelistRejects(t *testing.T) {
 		t.Fatalf("request: %v", err)
 	}
 	defer resp.Body.Close()
-	// admin/v1/ping is not /health, so strict-whitelist should forbid it.
+	// /admin/v1/ping 位于控制面分组，仍受严格跨域白名单限制。
 	if resp.StatusCode != http.StatusForbidden {
 		t.Fatalf("status: got %d, want %d (strict-whitelist should reject unknown origin)", resp.StatusCode, http.StatusForbidden)
 	}
 }
 
-// US11: CORS strict-whitelist still allows /health (liveness probe).
+// TestCORSStrictWhitelistAllowsHealth 验证严格跨域白名单不影响顶层存活探针 /health。
 func TestCORSStrictWhitelistAllowsHealth(t *testing.T) {
 	cfg := testConfig()
 	cfg.Cors.Mode = "strict-whitelist"

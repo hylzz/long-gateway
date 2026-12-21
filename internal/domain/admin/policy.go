@@ -11,7 +11,7 @@ type PolicySnapshot struct {
 	effective map[string][]string
 }
 
-// NewPolicySnapshot 验证完整角色图及授权引用，计算同 scope 继承权限并隔离来源数据。
+// NewPolicySnapshot 检查角色继承和权限关联，计算同 scope 父角色带来的权限；复制保存的角色字段，避免外部修改影响结果。
 func NewPolicySnapshot(data PolicyData) (*PolicySnapshot, error) {
 	if data.Version < 0 || len(data.Roles) > 1024 || len(data.Permissions) > 256 || len(data.Grants) > 16384 {
 		return nil, ErrUnavailable
@@ -43,7 +43,7 @@ func NewPolicySnapshot(data PolicyData) (*PolicySnapshot, error) {
 		}
 		direct[grant.RoleID][grant.PermissionID] = true
 	}
-	// 在调用 RBAC 库前验证全图，不让循环、跨 scope 或截断的祖先链隐式授予权限。
+	// 先检查所有角色的继承链，拒绝循环、跨 scope 继承和深度超限，避免策略库按不完整的继承关系放行。
 	for id, role := range p.roles {
 		visited := map[string]bool{}
 		effective := map[string]bool{}

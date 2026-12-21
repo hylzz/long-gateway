@@ -1,4 +1,4 @@
-// Command admin 提供部署阶段的显式迁移及会话代际恢复入口，不启动 HTTP。
+// Command admin 执行数据库迁移或使全部登录会话失效，不启动 HTTP 服务。
 package main
 
 import (

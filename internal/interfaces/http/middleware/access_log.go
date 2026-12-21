@@ -9,7 +9,7 @@ import (
 	"github.com/hylzz/long-gateway/internal/interfaces/http/httperr"
 )
 
-// AccessLog logs one structured access line per completed request.
+// AccessLog 在请求处理结束后记录一条结构化访问日志。
 func AccessLog(logger *zap.Logger) gin.HandlerFunc {
 	return func(c *gin.Context) {
 		start := time.Now()

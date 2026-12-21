@@ -8,7 +8,7 @@ import (
 	domain "github.com/hylzz/long-gateway/internal/domain/admin"
 )
 
-// authenticate 读取在线事实，不产生续签副作用，供改密和普通认证共用。
+// authenticate 校验 JWT，并读取 Redis 会话和数据库当前账号进行核对；不续签令牌，供身份验证和改密共用。
 func (s *AuthService) authenticate(ctx context.Context, token string) (domain.Account, domain.Session, domain.Claims, error) {
 	if s == nil {
 		return domain.Account{}, domain.Session{}, domain.Claims{}, domain.ErrUnavailable
@@ -28,7 +28,7 @@ func (s *AuthService) authenticate(ctx context.Context, token string) (domain.Ac
 	return account, session, claims, err
 }
 
-// Authenticate 校验 JWT、Redis 和 PostgreSQL 当前状态，不用过期缓存降级放行。
+// Authenticate 校验 JWT、Redis 会话和数据库当前账号；依赖不可用时返回错误，不使用本地缓存放行。
 func (s *AuthService) Authenticate(ctx context.Context, token string) (domain.Identity, error) {
 	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()
@@ -36,7 +36,7 @@ func (s *AuthService) Authenticate(ctx context.Context, token string) (domain.Id
 	return account.Identity, err
 }
 
-// AuthenticateAndRenew 在临期时仅推进一代；上一代并发请求复用相同的当前 claims。
+// AuthenticateAndRenew 验证身份，并在 JWT 临近过期时续签；宽限期内携带上一枚 JWT 的并发请求返回同一份新令牌信息。
 func (s *AuthService) AuthenticateAndRenew(ctx context.Context, token string) (domain.Identity, string, time.Time, error) {
 	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()
@@ -54,7 +54,7 @@ func (s *AuthService) AuthenticateAndRenew(ctx context.Context, token string) (d
 		if err != nil {
 			return domain.Identity{}, "", time.Time{}, err
 		}
-		// CAS 竞争或登出发生后必须重新核对胜者；不得接受无关会话或重新创建 sid。
+		// 并发续签或退出可能已改变会话，必须核对 Redis 返回的最新会话是否仍匹配本次请求；不能重新创建已删除的 sid。
 		if !session.Matches(claims, account, time.Now()) {
 			return domain.Identity{}, "", time.Time{}, domain.ErrInvalid
 		}
@@ -81,7 +81,8 @@ func (s *AuthService) Logout(ctx context.Context, token string) error {
 	return s.sessions.Delete(ctx, claims.UserID, claims.SID)
 }
 
-// AuthenticateAccess 编排入口认证与领域准入检查；改密入口不续签将被本次操作失效的凭证。
+// AuthenticateAccess 验证登录身份，并检查首次改密状态是否允许执行当前操作。
+// 改密请求不续签，因为修改成功后旧会话会失效。
 func (s *AuthService) AuthenticateAccess(ctx context.Context, token string, action domain.AuthAction) (domain.Identity, string, time.Time, error) {
 	var identity domain.Identity
 	var renewed string
@@ -96,7 +97,7 @@ func (s *AuthService) AuthenticateAccess(ctx context.Context, token string, acti
 		return domain.Identity{}, "", time.Time{}, err
 	}
 	if err = identity.CheckAccess(action); err != nil {
-		// 认证已成功但用例准入被拒时，仍返回本次已续签的凭证供协议层交付。
+		// 身份验证成功但操作因首次改密要求被拒时，仍返回已续签令牌，让 HTTP 层通过响应头交给客户端。
 		return identity, renewed, expires, err
 	}
 	return identity, renewed, expires, nil

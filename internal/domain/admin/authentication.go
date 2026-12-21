@@ -2,7 +2,7 @@ package admin
 
 import "time"
 
-// AuthAction 描述认证后的用例类别，不依赖 HTTP 路径或方法。
+// AuthAction 区分普通管理、本人资料和本人改密，用于检查首次改密限制，不用于授予 API 权限。
 type AuthAction uint8
 
 const (
@@ -14,7 +14,7 @@ const (
 	AccessPassword
 )
 
-// CheckAccess 根据账号当前状态决定能否进入指定用例。
+// CheckAccess 检查账号的首次改密状态是否允许执行当前操作；不检查角色的 API 权限。
 func (i Identity) CheckAccess(action AuthAction) error {
 	switch action {
 	case AccessProfile, AccessPassword:
@@ -37,7 +37,7 @@ func (a Account) CheckLogin(passwordMatched bool) error {
 	return nil
 }
 
-// ConfirmLogin 确认密码计算期间持久凭证及登录代际没有变化。
+// ConfirmLogin 在密码验证后复查账号是否仍启用，以及密码哈希、凭证版本和全局会话失效版本是否改变。
 func (a Account) ConfirmLogin(verified Account) error {
 	if !a.Active() || a.CredentialVersion != verified.CredentialVersion ||
 		a.PasswordHash != verified.PasswordHash || a.SessionEpoch != verified.SessionEpoch {
@@ -54,7 +54,7 @@ func ValidatePasswordChange(oldPassword, newPassword string) error {
 	return nil
 }
 
-// CheckPasswordChange 在写事务内验证原凭证和身份，防止并发改密、授权变动或恢复越过校验。
+// CheckPasswordChange 在写事务内复查密码哈希、身份和安全版本；验证旧密码后若发生其他改密、角色变更或会话恢复操作，则拒绝修改。
 func (a Account) CheckPasswordChange(expected Identity, oldHash string) error {
 	if !a.Active() || a.PasswordHash != oldHash || a.ID != expected.ID ||
 		a.RoleID != expected.RoleID || a.Scope != expected.Scope ||
@@ -78,7 +78,7 @@ func (s Session) Claims() Claims {
 		SessionEpoch: s.SessionEpoch, IssuedAt: s.TokenIssuedAt, ExpiresAt: s.TokenExpiresAt}
 }
 
-// CheckStoredIdentity 拒绝归属不符或缺少必要元数据的持久会话，不能将损坏数据当成正常退出。
+// CheckStoredIdentity 检查 Redis 会话的账号、sid、令牌标识、安全版本和时间是否完整；数据损坏返回不可用错误，不当作会话正常退出。
 func (s Session) CheckStoredIdentity(userID, sid string) error {
 	if s.UserID != userID || s.SID != sid || s.JTI == "" || s.CredentialVersion < 1 || s.SessionEpoch < 1 ||
 		s.IssuedAt.IsZero() || s.TokenIssuedAt.IsZero() || s.TokenExpiresAt.IsZero() || s.AbsoluteExpiresAt.IsZero() {
@@ -87,12 +87,12 @@ func (s Session) CheckStoredIdentity(userID, sid string) error {
 	return nil
 }
 
-// NeedsRenewal 只在当前代临期且尚未达到绝对截止时请求推进；上一代仅复用现有代。
+// NeedsRenewal 判断当前 JWT 是否已进入续签窗口且会话仍可延长令牌有效期；上一枚 JWT 不触发再次续签。
 func (s Session) NeedsRenewal(claims Claims, now time.Time, renewBefore time.Duration) bool {
 	return claims.JTI == s.JTI && claims.ExpiresAt.Sub(now) <= renewBefore && s.TokenExpiresAt.Before(s.AbsoluteExpiresAt)
 }
 
-// Renew 生成下一代会话，不修改原值；并发宽限不突破原令牌及会话截止。
+// Renew 返回带新 JWT 标识的会话副本，并为旧 JWT 保留最长 30 秒宽限；新令牌和宽限期均不能超过各自的截止时间。
 func (s Session) Renew(jti string, now time.Time, tokenTTL time.Duration) Session {
 	const previousTokenGrace = 30 * time.Second
 	next := s
