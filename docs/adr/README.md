@@ -14,7 +14,7 @@ ADR 仅维护当前有效的决定、理由与代价，不保留旧方案正文�
 ## 文档职责与留存
 
 - [CONTEXT](../../CONTEXT.md)：统一领域词义，不放实施步骤。
-- [PRD](../prd/v1-prd.md)：当前产品范围、行为与验收要求；[架构](../architecture/v1-architecture.md)：模块边界、状态归属和关键流程。两者描述目标，不代表功能已完成。
+- [PRD](../prd/v1-prd.md)：当前产品范围、行为与验收要求；[架构](../architecture/v1-architecture.md)：模块边界、状态归属和关键流程。两者描述 V1 目标。当前已实现控制面认证与账号/角色/菜单管理，数据面、完整资源治理和控制台仍未完成。
 - [核心模型](../design/backend-data-model.md)、[字典](../design/backend-table-dictionary.md)、[一致性契约](../design/backend-consistency.md)：分别维护 ER/需求覆盖、字段/约束、事务/故障/迁移协议。具体参数不在多份正文中复制。
 - [Tenant/会话设计](../design/tenant-and-session-revision.md)：维护部门关系、会话协议、场景与恢复边界。
 - `.scratch/` 的任务、评论和探索记录用于执行追踪，按仓库规则忽略；长期有效规则须落在上述可版本控制文档，不能只存在本地 ticket 或聊天中。执行进度以 tracker/代码为准，文档间须保持当前规则一致，不按文件修改时间静默覆盖冲突。

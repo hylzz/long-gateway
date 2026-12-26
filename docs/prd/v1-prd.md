@@ -1,6 +1,6 @@
 # Long Gateway — V1 产品需求文档（PRD）
 
-> 本文为当前 V1 目标与接口设计，不代表已实现或已发布。业务决定见 [ADR 索引](../adr/README.md)，字段、恢复和迁移协议见[后端模型](../design/backend-data-model.md)。
+> 本文为当前 V1 目标与接口设计。控制面登录、账号、角色/API 授权和菜单 API 已按[开发文档](../development.md)落地；数据面、Tenant/Org/App/Key/上游/配额、Usage 与 Web 控制台仍未实现。业务决定见 [ADR 索引](../adr/README.md)，字段、恢复和迁移协议见[后端模型](../design/backend-data-model.md)。
 
 | 属性 | 值 |
 |------|-----|
@@ -235,7 +235,7 @@ Tenant
 6. 配额余量与调高配额
 7. 审计日志查询（筛选：时间、Tenant/Org/App、模型、状态码）
 
-账号/角色/菜单 API 能力在 F-C01 与 §7.3.7 留存；相应前端页面按独立前端交付计划落实，不额外扩大薄控制台必做页面范围。
+账号/角色/菜单 API 能力在 F-C01 与 §7.3.7 留存，对应后端接口已实现；相应前端页面尚未交付，按独立前端计划落实，不额外扩大薄控制台必做页面范围。
 
 不做：审批流、发票、复杂 BI。
 
@@ -609,7 +609,7 @@ Tenant
 | 504 | `upstream_timeout` | 上游超时（主备皆超时或无备） |
 | 500 | `internal_error` | 网关内部错误 |
 
-管理认证依赖故障返回 503，与无效凭证的 401 区分；稳定机器码由账号切片固化，不冒充额度用尽或账号无效。
+管理认证依赖故障返回 503，与无效凭证的 401 区分。账号切片已固化 `invalid_admin_token`、`admin_auth_unavailable`、`password_change_required`、`admin_permission_denied`、`admin_resource_not_found`、`admin_resource_conflict`、`admin_login_busy`；它们不冒充额度用尽或数据面 Key 无效。
 
 流式场景：若响应头已发送后失败，通过 SSE 错误 chunk 或直接断连；审计记 `status_code`/`error_code`。客户端应依赖 `X-Request-Id` 排查。
 
@@ -672,9 +672,9 @@ Tenant
 
 1. 控制台技术栈及静态资源是否内嵌；不改变前后端 API 边界。
 2. 上游凭证的外部密钥托管/轮换方式；不改变加密存储要求。
-3. 续签/分页/树规模等工程参数、PG/Redis 故障恢复及按 Org 短锁的容量上限。
+3. 控制面续签、分页和菜单/角色树上限已在实现中固化，见开发文档；数据面 PG/Redis 故障恢复及按 Org 短锁的容量上限仍待验证。Redis 回退时推进 `session_epoch` 的命令已提供，自动故障转移的运维联动仍待交付验证。
 
-里程碑为交付分组，不覆盖本地 tracker 的前置依赖，也不表示当前代码已完成这些功能。
+里程碑为交付分组，不表示当前代码已完成这些功能。M1 中的控制面登录/权限已落地；Tenant/Org 最小身份表已建，但 Tenant/Org CRUD、Chat、Key/App 鉴权与调用审计尚未交付。
 
 ## 12. 维护入口
 

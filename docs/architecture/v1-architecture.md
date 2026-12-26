@@ -269,6 +269,8 @@ Admin JWT             : 与数据面 Key 分离；Redis 在线会话，PG 当前
 
 ## 7. 控制台边界
 
+仓库中尚无 Web 控制台代码。前端视觉规范已确认，界面未做。
+
 ```text
 Console (SPA 或轻服务端渲染)
   └── 仅依赖 /admin/v1/*
@@ -356,12 +358,12 @@ Quota.reserve(tenant, direct_org, app, estimated)
 | 出站绑定 | egress |
 | Token 硬配额 | quota, usage |
 | 轻度 QPS | ratelimit |
-| Admin API / 控制台 | adminapi, console, control services |
+| Admin API / 控制台 | adminapi, console, control services。控制面账号/角色/菜单 API 已实现；控制台未实现 |
 | Usage API / Prometheus / 审计 | usage, audit, metrics |
 
 ## 13. 文档职责与实施边界
 
 - [ADR](../adr/README.md) 维护当前架构决定、理由与代价；管理员身份/会话见 ADR-0003，Tenant/部门边界见 ADR-0006。
 - [模型/ER](../design/backend-data-model.md)负责关系与需求覆盖；[字典](../design/backend-table-dictionary.md)负责字段、复合键和索引；[一致性契约](../design/backend-consistency.md)负责锁序、跨存储故障、保留与显式迁移。架构正文不再复制完整表结构或工程超时。
-- 26 张候选 PG 表按垂直功能增量创建，Redis 会话不计 PG 表数；当前设计验收不代表 migration、API、压测或故障注入已完成。吞吐、未知消费保守多占及 Redis 回退门禁联动须在后续切片实测。
-- 任务领取、依赖、评论保留在本地 tracker；长期有效约束不能只留在被忽略的 `.scratch/` 或聊天中。无新决策时修正文档，不新增重复 ADR。
+- 26 张候选 PG 表按垂直功能增量创建，Redis 会话不计 PG 表数。控制面身份/授权/菜单的 migration 与 API 已落地；其余表、数据面 API、压测或故障注入尚未完成。吞吐、未知消费保守多占及 Redis 回退门禁联动须在后续切片实测。Web 控制台尚未实现。
+- 任务领取、依赖、评论可留在被忽略的本地 `.scratch/`；长期有效约束不能只留在那里或聊天中。无新决策时修正文档，不新增重复 ADR。

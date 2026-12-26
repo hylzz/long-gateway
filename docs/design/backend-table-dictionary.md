@@ -1,7 +1,7 @@
 # V1 候选表结构字典
 
-状态：**设计基线；业务边界已确认，不是 migration 或已实施的 schema。**
-见 [ADR-0006](../adr/0006-tenant-hierarchy-and-redis-session.md)、[设计说明](tenant-and-session-revision.md)及[一致性契约](backend-consistency.md)。26 张 PostgreSQL 候选表按垂直功能增量落地；数值上限、索引和恢复步骤为工程基线，仍须实现验证。
+状态：**设计基线；业务边界已确认。控制面身份/授权/菜单表已按 migration 落地，其余表仍是候选 schema。**
+见 [ADR-0006](../adr/0006-tenant-hierarchy-and-redis-session.md)、[设计说明](tenant-and-session-revision.md)及[一致性契约](backend-consistency.md)。26 张 PostgreSQL 候选表按垂直功能增量落地；未落地部分的数值上限、索引和恢复步骤仍须实现验证。
 
 当前认证与授权切片已通过显式 migration 实现 Tenant/Org 最小身份、role/user、API 目录及角色授权、config_revision、安全管理事件和迁移账本；不是本文 26 表全部落地，Org 治理字段尚未加入；菜单定义与角色菜单关联已落地。实际 SQL 见 [0001](../../internal/infrastructure/persistence/postgres/migrations/0001_admin_identity.sql)、[0002](../../internal/infrastructure/persistence/postgres/migrations/0002_admin_events.sql)、[0003](../../internal/infrastructure/persistence/postgres/migrations/0003_admin_permissions.sql) 与 [0004](../../internal/infrastructure/persistence/postgres/migrations/0004_admin_menus.sql)，接口、实现上限与真实集成验收见[开发文档](../development.md)。
 
@@ -449,7 +449,7 @@ V1 不建 hourly/day 聚合表。请求量 `COUNT(usage_records.request_pk)`、�
 
 | 键/数据 | 内容 | 生命周期与约束 |
 |---|---|---|
-| `lgw:auth:{user_uuid}:session:sid` Hash | 用户/租户/部门、凭证版本、登录代际、绝对期限、当前及上一代 jti | 在线会话事实；JWT 本身不入库，TTL 有界，缺失 401，依赖不可用 503 |
+| `lgw:auth:{user_uuid}:session:sid` JSON 字符串 | 用户/租户/部门、凭证版本、登录代际、绝对期限、当前及上一代 jti | 已实现的在线会话事实；JWT 本身不入库，TTL 有界，缺失 401，依赖不可用 503 |
 | `lgw:quota:{tenant_uuid:org_uuid}:state` Hash | generation/revision、各 policy+period_start 的 used/reserved 及策略版本/限额 | 同 Tenant/直属 Org 的所有预算在一个原子操作中判定，Hash 内核对 Tenant/Org 身份；缺失整个 Hash 或单个预期桶都不当作 0；有未结算记录的桶不按普通 TTL 删除 |
 | `lgw:qps:{tenant_uuid:org_uuid}:app_uuid` 有界窗口 | 时间窗口中的请求标记/计数 | QPS 算法由限流任务实现，窗口结束后自动清理；请求标记使用内部 ID，不信任外部 request_id |
 | 配置通知频道 | 已提交的 data/auth version 提示 | 不是持久队列；丢消息由短 TTL 与在线事实校验兜底，不把通知作为唯一撤权机制 |

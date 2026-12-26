@@ -1,9 +1,9 @@
 # V1 后端核心数据模型
 
 日期：2026-12-20
-状态：**设计基线 / Tenant、部门树、管理范围、直属治理、禁用传播与 JWT + Redis 会话均已确认；不是已实现的 schema。**
+状态：**设计基线。Tenant、部门树、管理范围、直属治理、禁用传播与 JWT + Redis 会话均已确认。控制面身份/授权切片已按 migration 0001–0004 落地；其余表和数据面能力仍是目标模型。**
 
-本设计对应 `database-model/01`，描述当前 V1 目标模型，不代表已建表或已实现 API。字段与协议以字典和一致性契约为准，身份和会话决定见 [ADR-0003](../adr/0003-admin-identity-and-session.md)，Tenant/部门边界见 [ADR-0006](../adr/0006-tenant-hierarchy-and-redis-session.md)。
+本文描述当前 V1 目标模型。字段与协议以字典和一致性契约为准，身份和会话决定见 [ADR-0003](../adr/0003-admin-identity-and-session.md)，Tenant/部门边界见 [ADR-0006](../adr/0006-tenant-hierarchy-and-redis-session.md)。已建表、接口和验收见[开发文档](../development.md)。
 
 ## 1. 阅读入口与边界
 
@@ -18,16 +18,16 @@
 
 - [V1 PRD](../prd/v1-prd.md)。
 - [V1 架构](../architecture/v1-architecture.md)。
-- 本地 tracker 的账号权限、数据面代理规格及已发布任务。
+- 版本化产品范围见 PRD；本地 `.scratch/` 任务记录按仓库规则忽略，不以它作为已实现依据。
 - [ADR-0001](../adr/0001-ddd-four-layer.md) 与 [ADR-0002](../adr/0002-postgres-meta-store.md)。
 
 保持既有决定：DDD 四层、Domain 零框架依赖、pgx、显式 SQL migration、同一 PostgreSQL 保存 Meta/Usage/Audit、Redis 承担在线登录会话与共享热计数。本设计不新增 ORM、消息总线或数据库产品，也不设计 Key 级配额、多 Org 账号、复杂账单、控制面/数据面拆进程或前端页面。
 
 ## 2. 当前代码与目标的区别
 
-当前仅有 PostgreSQL 连接池、建本地数据库角色/数据库的脚本以及 HTTP 骨架，没有业务表、Repository、JWT 或代理功能。数据库中是否存在人工创建的表未作检查，本设计以仓库为准。
+当前仓库已通过显式 migration 建立控制面身份与授权表，并由 PostgreSQL Repository 与 JWT + Redis 在线会话支撑登录、账号、角色、API 授权和菜单接口。已落地的 PostgreSQL 对象为：`meta.tenants`、`meta.orgs`（仅身份字段）、`auth.roles`、`auth.admin_users`、`meta.config_revision`、`audit.admin_events`、`auth.api_permissions`、`auth.role_permissions`、`auth.menus`、`auth.role_menus`，以及 `public.schema_migrations`。会话只存在 Redis，没有 PostgreSQL 会话表。尚未创建 `auth.app_owners`、App/Key/上游/逻辑模型、计量、配额和请求审计表；Org 的治理字段也未加入。数据面代理、Tenant/Org CRUD API 与 Web 控制台尚未实现。
 
-以下是**候选 V1 完整模型**，不是要求第一批 migration 一次性建完。先按功能创建最小需要的表，后续增量扩展。模型中的 PostgreSQL schema 名称用于所有权分组，不表示分库或独立服务。
+以下是**候选 V1 完整模型**，不是要求第一批 migration 一次性建完。已按功能创建当前切片需要的表，后续增量扩展。模型中的 PostgreSQL schema 名称用于所有权分组，不表示分库或独立服务。
 
 ## 3. 设计结论与确认范围
 
@@ -152,12 +152,14 @@ V1 共 **26 张候选表（含运维迁移表）**，按需逐步创建。其中
 
 ## 6. 需求到模型的覆盖
 
+未标注已实现的行仍是目标模型，对应表或 API 尚未交付。
+
 | 需求 | 模型/契约 | 交付该能力的任务 |
 |---|---|---|
-| 登录、profile、登出、续签、改密、强制改密 | admin_users、Redis session；JWT + sid 在线有效性检查 | account-rbac/01–02 |
-| 账号/角色/API 权限、继承、即时生效 | roles、api_permissions、role_permissions、config_revision.auth_version | account-rbac/03 |
-| 菜单可见性 | menus、role_menus，不替代 API 权限 | account-rbac/04 |
-| 租户与 App 负责人隔离 | tenants、orgs.parent_id、apps、admin_users.tenant_id/org_id、app_owners；复合外键与显式 WHERE | data-plane-proxy/01 |
+| 登录、profile、登出、续签、改密、强制改密 | admin_users、Redis session；JWT + sid 在线有效性检查。**已实现** | account-rbac/01–02 |
+| 账号/角色/API 权限、继承、即时生效 | roles、api_permissions、role_permissions、config_revision.auth_version。**已实现** | account-rbac/03 |
+| 菜单可见性 | menus、role_menus，不替代 API 权限。**已实现**（导航 API，不含前端页面） | account-rbac/04 |
+| 租户与 App 负责人隔离 | tenants、orgs.parent_id、apps、admin_users.tenant_id/org_id、app_owners；复合外键与显式 WHERE。Tenant/Org 身份表与账号归属约束已落地；Tenant/Org CRUD API、App 与 `app_owners` 未实现 | data-plane-proxy/01 |
 | Key 颁发、过期、吊销、轮换 | api_keys；哈希、轮换关联、版本发布 | data-plane-proxy/02 |
 | 上游与凭证 | upstreams；成熟加密实现与外部密钥 | data-plane-proxy/03 |
 | 逻辑模型、主备、权重 | logical_models；引用与小数约束 | data-plane-proxy/04、07 |
@@ -165,14 +167,14 @@ V1 共 **26 张候选表（含运维迁移表）**，按需逐步创建。其中
 | 出站策略与 App QPS | 显式白名单模式、绑定表；App qps_limit 与 Redis 窗口 | data-plane-proxy/09–10 |
 | 原始/计费 Token、估算、Usage | usage_records；幂等主键与有界 SQL 聚合 | data-plane-proxy/11 |
 | Org/App 日/月配额、提额与余量 | quota_policies、reservations/items、runtime_orgs、Redis 热计数、admin_events | data-plane-proxy/12 |
-| 多实例配置同步 | config_revision；提交后通知、短 TTL；安全状态在线检查 | data-plane-proxy/13 |
-| 调用审计与管理留痕 | request_logs、admin_events；失败策略分离 | data-plane-proxy/14 |
+| 多实例配置同步 | config_revision；提交后通知、短 TTL；安全状态在线检查。管理写入已递增 `auth_version` 并在线读库；数据面通知/快照同步未实现 | data-plane-proxy/13 |
+| 调用审计与管理留痕 | request_logs、admin_events；失败策略分离。`audit.admin_events` 已落地；请求审计表未建 | data-plane-proxy/14 |
 | 指标与保留 | 持久事实支撑统计，指标不另建表；生命周期清理 | data-plane-proxy/15 |
 | YAML 导入 | 复用现有业务模型、事务与发布版本，不另建导入专属资源模型 | data-plane-proxy/16 |
-| 部署、升级与组合验收 | schema_migrations、bootstrap 锁、会话/治理恢复代际与走查矩阵 | data-plane-proxy/17–18 |
+| 部署、升级与组合验收 | schema_migrations、bootstrap 锁、会话/治理恢复代际与走查矩阵。迁移账本、bootstrap 与 `session_epoch` 命令已落地；数据面组合验收未做 | data-plane-proxy/17–18 |
 
 ## 7. 实施边界
 
 当前共 26 张候选 PG 表。Tenant/部门关系、管理范围、直属治理、禁用传播和 Redis 会话已确认；V1 不开放账号调部门或部门重组。
 
-业务表按垂直切片增量迁移。首个登录切片落地 Tenant/Org 最小身份、账号、JWT + Redis 会话与显式迁移入口；具体领取、依赖与完成状态以本地 tracker 为准。ER、字段及场景走查仅是设计交付，不代替数据库约束、并发和故障恢复验收。
+业务表按垂直切片增量迁移。登录、账号、角色、API 授权和菜单切片已落地 Tenant/Org 最小身份、账号表、JWT + Redis 会话与显式迁移入口；其余表仍待后续切片。完成状态以版本化文档和代码为准。ER、字段及场景走查不代替数据库约束、并发和故障恢复验收。账号/会话相关集成测试见[开发文档](../development.md)；数据面与治理路径尚未做运行验收。

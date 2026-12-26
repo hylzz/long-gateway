@@ -163,9 +163,9 @@ router → 资源 Handler → UserService / RoleService / MenuService / Permissi
 - 配置值优先级：`LGW_*` 环境变量 > YAML。配置键中的点和连字符替换为下划线，例如 `postgres.password` → `LGW_POSTGRES_PASSWORD`、`system.use-redis` → `LGW_SYSTEM_USE_REDIS`。
 - 空环境变量会覆盖 YAML 值。白名单等复杂对象集合放在 YAML 中维护。
 - `.env.example` 是变量模板，程序不自动读取 `.env`；可复制后由 shell 或部署平台导入。
-- `system.addr` 必须包含端口，HTTP 超时不得为负数，CORS 模式必须是已支持的值。
+- `system.addr` 必须能解析为 host:port（允许 `:8888` 这种空 host），HTTP 超时不得为负数，CORS 模式必须是已支持的值。
 - YAML 中的 JWT 密钥为空，启用 PostgreSQL + Redis 后必须安全注入有效值；本地 PostgreSQL 示例密码不能用于生产。
-- `jwt.expires-time` 和 `jwt.session-time` 要求正整数秒，后者不能短于前者；`jwt.buffer-time` 为续签窗口（未设置时默认 5 分钟），必须为正整数秒且小于 token 有效期。
+- `jwt.expires-time`、`jwt.session-time` 和 `jwt.buffer-time` 使用 Go duration 字符串（如 `30m`、`12h`、`1800s`），解析后必须是整秒。expires-time 至少 1 秒，session-time 不能短于 expires-time；buffer-time 未设置时默认 5 分钟，且必须小于 token 有效期。
 
 ## 热重载范围
 

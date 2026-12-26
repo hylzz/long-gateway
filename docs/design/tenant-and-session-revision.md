@@ -1,9 +1,9 @@
 # Tenant、部门树与登录会话设计
 
 日期：2026-12-20
-状态：设计基线；独立 Tenant、单部门账号、部门树、JWT + Redis 会话，以及管理范围/直属治理/禁用传播均获用户确认。认证切片已按增量迁移实施；完整治理模型仍按任务推进。
+状态：设计基线；独立 Tenant、单部门账号、部门树、JWT + Redis 会话，以及管理范围/直属治理/禁用传播均获用户确认。认证、账号/角色授权和菜单切片已按增量迁移实施；完整治理模型仍待后续切片。
 
-本页描述当前部门关系与登录会话协议，依据 [ADR-0003](../adr/0003-admin-identity-and-session.md) 和 [ADR-0006](../adr/0006-tenant-hierarchy-and-redis-session.md)。完整字段以[字典](backend-table-dictionary.md)为准，事务与恢复以[一致性契约](backend-consistency.md)为准；设计说明不代表运行验收。
+本页描述当前部门关系与登录会话协议，依据 [ADR-0003](../adr/0003-admin-identity-and-session.md) 和 [ADR-0006](../adr/0006-tenant-hierarchy-and-redis-session.md)。完整字段以[字典](backend-table-dictionary.md)为准，事务与恢复以[一致性契约](backend-consistency.md)为准。会话协议已实现，账号/会话集成测试见[开发文档](../development.md)；治理边界仍待运行验收。
 
 ## 1. 已确认的关系
 
@@ -48,7 +48,7 @@ V1 共 26 张候选 PostgreSQL 表，按垂直功能增量迁移；在线会话�
 
 ## 4. Redis 在线会话
 
-候选键为 `lgw:auth:{user_uuid}:session:sid`，按用户同槽便于当前会话的原子校验/续签。会话至少保存：
+当前键为 `lgw:auth:{user_uuid}:session:sid`，值为 JSON 字符串，按用户同槽便于当前会话的原子校验/续签。会话至少保存：
 
 | 数据 | 用途 |
 |---|---|
@@ -92,6 +92,6 @@ B 的请求只使用 B + App 的预算/白名单，不计 A 的预算限制；A 
 ## 6. 实施与验收
 
 - Tenant 为安全边界，直属 Org 为预算原子单位；新调用在线检查 Tenant 与整个祖先链启停。
-- 首批 migration 只落地登录切片所需 Tenant/Org 最小身份、账号及登录代际；登录/profile/登出/续签覆盖真实 Redis 与 PG，不建 PG 会话表。
-- 必测场景：跨 Tenant 绑定被 FK 拒绝、部门父子跨 Tenant/循环、兄弟部门越权、Redis 丢会话重新登录、恢复 sid 被 epoch 拒绝、续签与登出并发、改密后 Redis 清理失败仍拒绝旧 JWT。
-- 任务状态与执行顺序以本地 tracker 为准。尚未实现或测试的约束、并发和恢复流程不得标记运行验收通过。
+- 首批及后续控制面 migration 已落地 Tenant/Org 最小身份、账号、登录代际、管理事件、API 权限和菜单；登录/profile/登出/续签/改密覆盖真实 Redis 与 PG，不建 PG 会话表。
+- 必测场景：跨 Tenant 绑定被 FK 拒绝、部门父子跨 Tenant/循环、兄弟部门越权、Redis 丢会话重新登录、恢复 sid 被 epoch 拒绝、续签与登出并发、改密后 Redis 清理失败仍拒绝旧 JWT。其中会话与账号范围场景已有集成测试；部门创建 API 与 App 绑定仍未交付。
+- 尚未实现或测试的治理约束、并发和恢复流程不得标记运行验收通过。
